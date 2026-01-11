@@ -1,0 +1,79 @@
+﻿.app-shell {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  min-height: 100vh;
+}
+
+.app-sidebar {
+  background-color: #0f172a;
+  color: #fff;
+  padding: 24px 16px;
+}
+
+.app-sidebar-brand {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.app-sidebar-logo {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.app-sidebar-title {
+  font-size: 1.1rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.app-sidebar nav a {
+  display: block;
+  color: rgba(255, 255, 255, 0.85);
+  text-decoration: none;
+  padding: 8px 12px;
+  border-radius: 6px;
+  margin-bottom: 4px;
+  font-weight: 500;
+}
+
+.app-sidebar nav a.active {
+  background-color: rgba(255, 255, 255, 0.15);
+}
+
+.app-content {
+  padding: 32px;
+  background-color: #f7f9fc;
+}
+
+.app-sidebar-footer {
+  margin-top: 24px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+  font-size: 0.85rem;
+}
+
+.app-user-name {
+  font-weight: 600;
+}
+
+.app-user-role {
+  color: rgba(255, 255, 255, 0.7);
+  margin-top: 2px;
+}
+
+.app-logout {
+  margin-top: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: transparent;
+  color: #fff;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.app-logout:hover {
+  background: rgba(255, 255, 255, 0.1);
+}

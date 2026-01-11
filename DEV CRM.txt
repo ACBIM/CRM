@@ -1,0 +1,42 @@
+Les commandes clées :
+
+http://localhost:5173
+
+Power shell
+refaire la BUILD : 
+docker compose -f C:\DEV\APP\CRM\infrastructure\docker-compose.dev.yml up -d --build
+
+reset la BD et backend: 
+docker compose -f C:\DEV\APP\CRM\infrastructure\docker-compose.dev.yml exec backend pnpm prisma:migrate
+
+Créer le user ADMIN : 
+Invoke-RestMethod -Method Post -Uri http://localhost:4000/api/auth/setup -ContentType "application/json" -Body (@{ email="admin@acbim.fr"; password="ChangeMe123!"; firstName="Admin"; lastName="ACBIM" } | ConvertTo-Json)
+
+
+
+Question ?
+
+1) Archivage “fin d’année” (recommandation simple)
+
+Option A (recommandée): on ajoute un champ d’archivage (ex. archivedAt ou archivedYear) sur devis/commandes/factures.
+L’UI affiche par défaut l’année en cours + non archivés.
+Un bouton “Archiver l’année 2025” (admin) bascule toutes les pièces de l’année passée en archive.
+Les archives restent consultables via un filtre “Année / Archives”, mais ne polluent plus la liste active.
+Bonus: on verrouille l’édition des archives pour éviter toute ambiguïté.
+Option B (plus lourd): déplacer dans une base/schéma “Archive”.
+Plus propre techniquement, mais plus complexe à maintenir.
+Vu votre volume (200 devis/an), Option A est suffisante et fiable.
+Question importante avant d’implémenter:
+Quand considères‑tu qu’une pièce doit être archivée ?
+
+Par année de création ?
+Ou seulement celles “facturées / payées” ?
+Et quid des devis refusés ?
+
+- Tableau de bord, quelles tuiles items pour une vue rapide
+- Devis, garde ton nos indices, 2D, 3D, D, T, ... ou numérotation simple car maintenant ces rangé part articles ?
+
+Faire apparaitre la sous traitance, comment ? seulement sur le CA est tableau de synthèse ?
+
+Gestion des tâches, rajouter la possibilité de commmentaires ? + autres ?
+
