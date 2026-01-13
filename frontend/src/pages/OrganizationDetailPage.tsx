@@ -360,7 +360,11 @@ export function OrganizationDetailPage() {
           <p>{organization.name}</p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" onClick={() => navigate(`/estimates/new?org=${organization.id}`)}>
+          <button
+            type="button"
+            onClick={() => navigate(`/estimates/new?org=${organization.id}`)}
+            style={ctaButtonStyle}
+          >
             Creer devis
           </button>
           <button type="button" onClick={() => navigate('/organizations')}>
@@ -730,6 +734,18 @@ const headerStyle: React.CSSProperties = {
   justifyContent: 'space-between',
   gap: 16,
   flexWrap: 'wrap',
+};
+
+const ctaButtonStyle: React.CSSProperties = {
+  background: '#0ea5e9',
+  color: '#fff',
+  border: '1px solid #0ea5e9',
+  padding: '10px 18px',
+  fontWeight: 700,
+  fontSize: 15,
+  borderRadius: 10,
+  boxShadow: '0 6px 14px rgba(14, 165, 233, 0.25)',
+  cursor: 'pointer',
 };
 
 const cardStyle: React.CSSProperties = {

@@ -93,6 +93,7 @@ export interface Estimate {
   totalHT: number;
   totalTTC: number;
   version: number;
+  notes?: string | null;
   lines: EstimateLine[];
   history?: EstimateHistory[];
   archivedAt?: string | null;
@@ -106,6 +107,7 @@ export interface Order {
   status: string;
   totalHT: number;
   totalTTC: number;
+  hasInvoice: boolean;
   archivedAt?: string | null;
   createdAt: string;
 }
@@ -114,6 +116,7 @@ export interface OrderLineTask {
   id: string;
   status: string;
   timeSpentMinutes?: number | null;
+  comment?: string | null;
   assignee: TaskAssignee;
 }
 
@@ -137,10 +140,40 @@ export interface Invoice {
   reference: string;
   orderId: string;
   status: string;
+  statusLocked: boolean;
+  statusLockedAt?: string | null;
+  statusLockedById?: string | null;
   amountHT: number;
   amountTTC: number;
   archivedAt?: string | null;
   createdAt: string;
+}
+
+export interface InvoiceLineTask {
+  id: string;
+  assigneeName: string;
+  assigneeRole?: string | null;
+  assigneeEmail?: string | null;
+  status: string;
+  timeSpentMinutes?: number | null;
+  comment?: string | null;
+}
+
+export interface InvoiceLine {
+  id: string;
+  label: string;
+  description?: string | null;
+  quantity: number;
+  unit: CatalogItem['unit'];
+  unitPrice: number;
+  total: number;
+  task?: InvoiceLineTask | null;
+}
+
+export interface InvoiceDetail extends Invoice {
+  order: { id: string; reference: string };
+  estimate: { id: string; reference: string; title: string; organizationId: string };
+  lines: InvoiceLine[];
 }
 
 export interface CompanySettings {
@@ -176,6 +209,7 @@ export interface Task {
   id: string;
   title: string;
   description?: string;
+  comment?: string | null;
   status: string;
   assignee: TaskAssignee;
   dueDate?: string | null;
@@ -203,6 +237,34 @@ export interface OrganizationSummary {
     orders: OrganizationHistoryItem[];
     invoices: OrganizationInvoiceHistoryItem[];
   };
+}
+
+export type ImportAction = 'create' | 'update' | 'skip' | 'error';
+
+export interface ImportPreviewRow {
+  index: number;
+  action: ImportAction;
+  message?: string;
+  data: Record<string, string>;
+}
+
+export interface ImportPreviewResult {
+  type: 'organizations' | 'contacts';
+  total: number;
+  creates: number;
+  updates: number;
+  skips: number;
+  errors: number;
+  rows: ImportPreviewRow[];
+}
+
+export interface ImportResult {
+  type: 'organizations' | 'contacts';
+  total: number;
+  creates: number;
+  updates: number;
+  skips: number;
+  errors: number;
 }
 
 export interface OrganizationHistoryItem {

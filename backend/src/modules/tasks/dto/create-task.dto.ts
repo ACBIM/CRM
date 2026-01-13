@@ -8,6 +8,9 @@ export class CreateTaskDto {
   @IsOptional()
   description?: string;
 
+  @IsOptional()
+  comment?: string;
+
   @IsNotEmpty()
   assigneeId!: string;
 

@@ -3,6 +3,9 @@
 - Decision: fiche organisation sur /organizations/:id, liste sur /organizations.
 - Decision: suppression du "responsable" catalogue; assignation par ligne de commande (admin).
 - Decision: creation facture supprime les tasks liees a la commande.
+- Decision: detection commande facturee via order.hasInvoice (inclut factures archivees).
+- Decision: factures: statut verrouille apres validation (bouton Valider / Modifier).
+- Decision: ordre des lignes devis via champ position (Monter/Descendre).
 - Decision: UI Commandes sans select statut; badge + couleurs (en cours vs facturation).
 - Decision: listes devis/commandes/factures en sections repliables pour garder le focus sur l actif.
 - Decision: historique organisation renvoie vers les pages ciblees avec ?focus=ID.
@@ -11,10 +14,10 @@
 - Decision: factures actives = Brouillon/A envoyer/Relance/Envoyee; archivees = Payee.
 - Decision: Parametres admin only (identite societe, exports CSV/JSON, archivage par annee, logo/pied). Backups hors UI.
 - Decision: logo/pied de page stockes en base (dataUrl PNG) et exposes via /settings/public.
-- Piege: base sans archivedAt + CompanySettings -> 500 sur /orders /estimates /invoices /settings (corriger via prisma db push).
+- Piege: base sans archivedAt + EstimateLine.position + CompanySettings -> 500 sur /orders /estimates /invoices /settings (corriger via prisma db push).
 - Piege: prisma migrate dev detecte drift (migration 20260109151807_ manquante local) -> reset si data test.
 - Piege: backend crash si express absent apres ajout json limit (rebuild image).
 - Note: sur Windows, corepack enable peut echouer (droits). Utiliser "corepack pnpm".
-- TODO: injecter les champs legaux client dans le rendu devis/facture (adresse, SIRET, TVA).
-- TODO: ajouter infos legales ACBIM (emettrice) plus tard.
+- TODO: ajuster rendu PDF devis/factures (logo taille, validite 30j, objet, descriptions).
+- TODO: champ commentaire editable pour les taches (UI).
 - TODO: regler la gestion des migrations sans reset si data a conserver.

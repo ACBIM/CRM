@@ -9,6 +9,7 @@ export type TaskEntity = {
   id: string;
   title: string;
   description?: string;
+  comment?: string;
   status: string;
   orderId?: string | null;
   catalogItem?: {
@@ -61,6 +62,7 @@ export class TasksService {
       data: {
         title: payload.title.trim(),
         description: payload.description?.trim() || undefined,
+        comment: payload.comment?.trim() || undefined,
         status: payload.status,
         assignee: { connect: { id: payload.assigneeId } },
         dueDate: payload.dueDate ? new Date(payload.dueDate) : undefined,
@@ -95,6 +97,10 @@ export class TasksService {
     if (payload.description !== undefined) {
       const trimmed = payload.description?.trim();
       data.description = trimmed ? trimmed : null;
+    }
+    if (payload.comment !== undefined) {
+      const trimmed = payload.comment?.trim();
+      data.comment = trimmed ? trimmed : null;
     }
     if (payload.status !== undefined) {
       data.status = payload.status;
@@ -132,6 +138,10 @@ export class TasksService {
     if (payload.timeSpentMinutes !== undefined) {
       data.timeSpentMinutes = payload.timeSpentMinutes;
     }
+    if (payload.comment !== undefined) {
+      const trimmed = payload.comment?.trim();
+      data.comment = trimmed ? trimmed : null;
+    }
     if (Object.keys(data).length === 0) {
       return this.toEntity(existing, existing.assignee, existing.catalogItem ?? null);
     }
@@ -156,6 +166,7 @@ export class TasksService {
       id: task.id,
       title: task.title,
       description: task.description ?? undefined,
+      comment: task.comment ?? undefined,
       status: task.status,
       orderId: task.orderId ?? null,
       catalogItem: catalogItem ? { id: catalogItem.id, label: catalogItem.label } : null,

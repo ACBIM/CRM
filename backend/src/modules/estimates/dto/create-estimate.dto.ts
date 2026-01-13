@@ -54,6 +54,10 @@ export class CreateEstimateDto {
   @IsEnum(EstimateStatus)
   status?: EstimateStatus;
 
+  @IsOptional()
+  @IsString()
+  notes?: string;
+
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => EstimateLineDto)

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 
 import { ApiClient } from '@/lib/api';
-import type { CompanySettings } from '@/lib/types';
+import type { CompanySettings, ImportPreviewResult } from '@/lib/types';
 
 type SettingsFormState = {
   legalName: string;
@@ -53,8 +53,19 @@ const exportTypes = [
   { value: 'estimates', label: 'Devis' },
   { value: 'orders', label: 'Commandes' },
   { value: 'invoices', label: 'Factures' },
+  { value: 'organizations', label: 'Organisations (societes)' },
+  { value: 'contacts', label: 'Contacts (interlocuteurs)' },
+];
+
+const importTypes = [
   { value: 'organizations', label: 'Organisations' },
   { value: 'contacts', label: 'Contacts' },
+];
+
+const importFormats = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'csv', label: 'CSV' },
+  { value: 'json', label: 'JSON' },
 ];
 
 export function SettingsPage() {
@@ -70,6 +81,15 @@ export function SettingsPage() {
   const [exportFrom, setExportFrom] = useState('');
   const [exportTo, setExportTo] = useState('');
   const [exportError, setExportError] = useState<string | null>(null);
+  const [exportIncludeContacts, setExportIncludeContacts] = useState(false);
+  const [importType, setImportType] = useState(importTypes[0].value);
+  const [importFormat, setImportFormat] = useState<'auto' | 'csv' | 'json'>('auto');
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importPreview, setImportPreview] = useState<ImportPreviewResult | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [isPreviewing, setIsPreviewing] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [footerError, setFooterError] = useState<string | null>(null);
   const [logoRemoved, setLogoRemoved] = useState(false);
@@ -105,6 +125,12 @@ export function SettingsPage() {
     setLogoRemoved(false);
     setFooterRemoved(false);
   }, [settings]);
+
+  useEffect(() => {
+    if (exportType !== 'organizations' || exportFormat !== 'json') {
+      setExportIncludeContacts(false);
+    }
+  }, [exportType, exportFormat]);
 
   const updateSettings = useMutation({
     mutationFn: (payload: Partial<CompanySettings>) => ApiClient.updateCompanySettings(payload),
@@ -234,6 +260,8 @@ export function SettingsPage() {
         format: exportFormat,
         from: exportFrom || undefined,
         to: exportTo || undefined,
+        includeContacts:
+          exportType === 'organizations' && exportFormat === 'json' ? exportIncludeContacts : undefined,
       });
       const extension = exportFormat === 'csv' ? 'csv' : 'json';
       const dateStamp = new Date().toISOString().slice(0, 10);
@@ -251,12 +279,84 @@ export function SettingsPage() {
     }
   };
 
+  const handleImportFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    setImportFile(file);
+    setImportPreview(null);
+    setImportError(null);
+    setImportMessage(null);
+  };
+
+  const handlePreviewImport = async () => {
+    if (!importFile) {
+      setImportError('Choisissez un fichier a importer.');
+      return;
+    }
+    setImportError(null);
+    setImportMessage(null);
+    setIsPreviewing(true);
+    try {
+      const preview = await ApiClient.previewImport({
+        type: importType as 'organizations' | 'contacts',
+        format: importFormat === 'auto' ? undefined : importFormat,
+        file: importFile,
+      });
+      setImportPreview(preview);
+      if (preview.errors > 0) {
+        setImportError('Des erreurs ont ete detectees. Corrigez le fichier avant import.');
+      }
+    } catch (error) {
+      setImportError('Previsualisation impossible.');
+    } finally {
+      setIsPreviewing(false);
+    }
+  };
+
+  const handleImport = async () => {
+    if (!importFile || !importPreview) {
+      setImportError('Previsualisez avant de lancer l import.');
+      return;
+    }
+    if (importPreview.errors > 0) {
+      setImportError('Corrigez les erreurs avant import.');
+      return;
+    }
+    setImportError(null);
+    setImportMessage(null);
+    setIsImporting(true);
+    try {
+      const result = await ApiClient.importData({
+        type: importType as 'organizations' | 'contacts',
+        format: importFormat === 'auto' ? undefined : importFormat,
+        file: importFile,
+      });
+      setImportMessage(
+        `Import termine: ${result.creates} creations, ${result.updates} mises a jour, ${result.skips} ignores.`,
+      );
+      setImportPreview(null);
+      setImportFile(null);
+      queryClient.invalidateQueries({ queryKey: ['organizations'] });
+      queryClient.invalidateQueries({ queryKey: ['contacts'] });
+    } catch (error) {
+      setImportError('Import impossible.');
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
   const archiveSummary = useMemo(() => {
     if (!archiveResult) {
       return null;
     }
     return `Archive ${archiveResult.year}: ${archiveResult.invoices} factures, ${archiveResult.orders} commandes, ${archiveResult.estimates} devis.`;
   }, [archiveResult]);
+
+  const importSummary = useMemo(() => {
+    if (!importPreview) {
+      return null;
+    }
+    return `Lignes: ${importPreview.total} | Creations: ${importPreview.creates} | Mises a jour: ${importPreview.updates} | Ignores: ${importPreview.skips} | Erreurs: ${importPreview.errors}`;
+  }, [importPreview]);
 
   if (isLoading && !settings) {
     return <p>Chargement...</p>;
@@ -490,7 +590,7 @@ export function SettingsPage() {
           <h3>Exports & sauvegardes</h3>
           <p style={{ marginTop: 0 }}>
             Les sauvegardes completes sont gerees par le serveur (cron). Ici, vous pouvez exporter des
-            donnees au format CSV ou JSON.
+            donnees au format CSV ou JSON. Clients = organisations + contacts.
           </p>
           <div style={rowGridStyle}>
             <label>
@@ -513,6 +613,16 @@ export function SettingsPage() {
                 <option value="json">JSON</option>
               </select>
             </label>
+            {exportType === 'organizations' && exportFormat === 'json' ? (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={exportIncludeContacts}
+                  onChange={(event) => setExportIncludeContacts(event.target.checked)}
+                />{' '}
+                Inclure contacts
+              </label>
+            ) : null}
           </div>
           <div style={rowGridStyle}>
             <label>
@@ -538,6 +648,103 @@ export function SettingsPage() {
             </button>
             {exportError ? <span style={{ color: '#b91c1c' }}>{exportError}</span> : null}
           </div>
+        </div>
+
+        <div style={cardStyle}>
+          <h3>Imports CSV / JSON</h3>
+          <p style={{ marginTop: 0 }}>
+            Importez des organisations et des contacts. Cles de rapprochement: SIRET (organisations),
+            email (contacts) ou nom + adresse.
+          </p>
+          <div style={rowGridStyle}>
+            <label>
+              Type
+              <select
+                value={importType}
+                onChange={(event) => {
+                  setImportType(event.target.value);
+                  setImportPreview(null);
+                  setImportError(null);
+                  setImportMessage(null);
+                }}
+              >
+                {importTypes.map((type) => (
+                  <option key={type.value} value={type.value}>
+                    {type.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Format
+              <select
+                value={importFormat}
+                onChange={(event) => {
+                  setImportFormat(event.target.value as 'auto' | 'csv' | 'json');
+                  setImportPreview(null);
+                  setImportError(null);
+                  setImportMessage(null);
+                }}
+              >
+                {importFormats.map((format) => (
+                  <option key={format.value} value={format.value}>
+                    {format.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Fichier
+              <input type="file" accept=".csv,application/json,text/csv" onChange={handleImportFileChange} />
+            </label>
+          </div>
+          <div style={buttonRowStyle}>
+            <button type="button" onClick={handlePreviewImport} disabled={isPreviewing || !importFile}>
+              {isPreviewing ? 'Analyse...' : 'Previsualiser'}
+            </button>
+            <button
+              type="button"
+              onClick={handleImport}
+              disabled={!importPreview || isImporting || importPreview.errors > 0}
+            >
+              {isImporting ? 'Import...' : 'Importer'}
+            </button>
+            {importError ? <span style={{ color: '#b91c1c' }}>{importError}</span> : null}
+            {importMessage ? <span style={{ color: '#15803d' }}>{importMessage}</span> : null}
+          </div>
+          {importSummary ? (
+            <p style={{ color: importPreview?.errors ? '#b91c1c' : '#0f766e' }}>{importSummary}</p>
+          ) : null}
+          {importPreview ? (
+            <div style={{ border: '1px solid #e2e8f0', borderRadius: 8, padding: 12 }}>
+              <strong>Apercu (20 premieres lignes)</strong>
+              <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 8 }}>
+                <thead>
+                  <tr>
+                    <th style={{ textAlign: 'left', padding: 6 }}>#</th>
+                    <th style={{ textAlign: 'left', padding: 6 }}>Action</th>
+                    <th style={{ textAlign: 'left', padding: 6 }}>Details</th>
+                    <th style={{ textAlign: 'left', padding: 6 }}>Message</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {importPreview.rows.slice(0, 20).map((row) => (
+                    <tr key={`${row.index}-${row.action}`}>
+                      <td style={{ padding: 6 }}>{row.index}</td>
+                      <td style={{ padding: 6 }}>{row.action}</td>
+                      <td style={{ padding: 6 }}>
+                        {Object.entries(row.data)
+                          .filter(([, value]) => value)
+                          .map(([key, value]) => `${key}: ${value}`)
+                          .join(' | ')}
+                      </td>
+                      <td style={{ padding: 6 }}>{row.message ?? '-'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
         </div>
       </div>
     </section>

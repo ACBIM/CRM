@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { ApiClient } from '@/lib/api';
+import type { Invoice, InvoiceDetail } from '@/lib/types';
 import { useOrganizations } from '@/modules/crm/useOrganizations';
 
 const INVOICE_STATUS_OPTIONS = [
@@ -18,9 +19,183 @@ const getInvoiceStatusLabel = (value: string) =>
 
 const ACTIVE_INVOICE_STATUSES = new Set(['DRAFT', 'TO_SEND', 'REMIND', 'SENT']);
 
+const formatHours = (minutes?: number | null) => {
+  if (minutes === undefined || minutes === null) {
+    return '-';
+  }
+  const hours = minutes / 60;
+  return hours.toFixed(2).replace(/\.00$/, '');
+};
+
+type InvoiceRowProps = {
+  invoice: Invoice;
+  organizationName?: string;
+  isFocused: boolean;
+  pendingStatus?: string;
+  isUpdating: boolean;
+  onStatusChange: (invoice: Invoice, status: string) => void;
+  onValidateStatus: (invoice: Invoice) => void;
+  onUnlockStatus: (invoice: Invoice) => void;
+};
+
+function InvoiceDetailsPanel({
+  details,
+  organizationName,
+}: {
+  details: InvoiceDetail;
+  organizationName?: string;
+}) {
+  return (
+    <div style={{ display: 'grid', gap: 12 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
+        <div>
+          <p style={detailLabelStyle}>Commande</p>
+          <strong>{details.order.reference}</strong>
+        </div>
+        <div>
+          <p style={detailLabelStyle}>Devis</p>
+          <strong>
+            {details.estimate.reference} - {details.estimate.title}
+          </strong>
+        </div>
+        {organizationName ? (
+          <div>
+            <p style={detailLabelStyle}>Organisation</p>
+            <strong>{organizationName}</strong>
+          </div>
+        ) : null}
+      </div>
+      <table style={detailTableStyle}>
+        <thead>
+          <tr>
+            <th style={detailCell}>Article</th>
+            <th style={detailCell}>Description</th>
+            <th style={detailCell}>Quantite</th>
+            <th style={detailCell}>PU</th>
+            <th style={detailCell}>Total</th>
+            <th style={detailCell}>Tache</th>
+          </tr>
+        </thead>
+        <tbody>
+          {details.lines.map((line) => (
+            <tr key={line.id}>
+              <td style={detailCell}>{line.label}</td>
+              <td style={detailCell}>{line.description || '-'}</td>
+              <td style={detailCell}>
+                {line.quantity} {line.unit}
+              </td>
+              <td style={detailCell}>{line.unitPrice.toFixed(2)} EUR</td>
+              <td style={detailCell}>{line.total.toFixed(2)} EUR</td>
+              <td style={detailCell}>
+                {line.task ? (
+                  <div style={{ display: 'grid', gap: 4 }}>
+                    <span>{line.task.assigneeName}</span>
+                    {line.task.assigneeRole ? (
+                      <span style={{ color: '#64748b', fontSize: 12 }}>{line.task.assigneeRole}</span>
+                    ) : null}
+                    <span>Temps: {formatHours(line.task.timeSpentMinutes)} h</span>
+                    {line.task.comment ? <span>Commentaire: {line.task.comment}</span> : null}
+                  </div>
+                ) : (
+                  'Non assigne'
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function InvoiceRow({
+  invoice,
+  organizationName,
+  isFocused,
+  pendingStatus,
+  isUpdating,
+  onStatusChange,
+  onValidateStatus,
+  onUnlockStatus,
+}: InvoiceRowProps) {
+  const [isExpanded, setIsExpanded] = useState(false);
+  const { data: details, isLoading: isDetailsLoading } = useQuery({
+    queryKey: ['invoice-details', invoice.id],
+    queryFn: () => ApiClient.getInvoiceDetails(invoice.id),
+    enabled: isExpanded,
+  });
+  const currentStatus = pendingStatus ?? invoice.status;
+  const hasPendingChange = pendingStatus !== undefined && pendingStatus !== invoice.status;
+  const isLocked = invoice.statusLocked;
+
+  useEffect(() => {
+    if (isFocused) {
+      setIsExpanded(true);
+    }
+  }, [isFocused]);
+
+  return (
+    <Fragment>
+      <tr style={isFocused ? focusedRowStyle : undefined}>
+        <td style={cell}>{invoice.reference}</td>
+        <td style={cell}>{organizationName || '-'}</td>
+        <td style={cell}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <select
+              value={currentStatus}
+              onChange={(event) => onStatusChange(invoice, event.target.value)}
+              disabled={isLocked || isUpdating}
+            >
+              {INVOICE_STATUS_OPTIONS.map((status) => (
+                <option key={status.value} value={status.value}>
+                  {status.label}
+                </option>
+              ))}
+            </select>
+            {isLocked ? (
+              <button type="button" onClick={() => onUnlockStatus(invoice)} disabled={isUpdating}>
+                Modifier
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onValidateStatus(invoice)}
+                disabled={!hasPendingChange || isUpdating}
+              >
+                Valider
+              </button>
+            )}
+          </div>
+        </td>
+        <td style={cell}>{invoice.amountTTC.toFixed(2)} EUR</td>
+        <td style={cell}>
+          <button type="button" onClick={() => setIsExpanded((prev) => !prev)}>
+            {isExpanded ? 'Replier' : 'Deplier'}
+          </button>
+        </td>
+      </tr>
+      {isExpanded ? (
+        <tr>
+          <td style={{ ...detailPanelCell, borderBottom: '1px solid #e2e8f0' }} colSpan={5}>
+            {isDetailsLoading ? (
+              <p>Chargement du detail...</p>
+            ) : details ? (
+              <InvoiceDetailsPanel details={details} organizationName={organizationName} />
+            ) : (
+              <p>Aucun detail disponible.</p>
+            )}
+          </td>
+        </tr>
+      ) : null}
+    </Fragment>
+  );
+}
+
 export function InvoicesPage() {
   const queryClient = useQueryClient();
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [pendingStatuses, setPendingStatuses] = useState<Record<string, string>>({});
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [searchParams] = useSearchParams();
   const focusId = searchParams.get('focus') ?? '';
   const showArchivedDefault = searchParams.get('archives') === '1';
@@ -58,14 +233,66 @@ export function InvoicesPage() {
   );
   const updateInvoice = useMutation({
     mutationFn: (payload: { id: string; status: string }) =>
-      ApiClient.updateInvoice(payload.id, { status: payload.status }),
+      ApiClient.lockInvoiceStatus(payload.id, payload.status),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['invoices'] }),
+  });
+  const unlockInvoice = useMutation({
+    mutationFn: (id: string) => ApiClient.unlockInvoiceStatus(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['invoices'] }),
   });
 
-  const handleStatusChange = async (invoiceId: string, status: string) => {
-    setUpdatingId(invoiceId);
+  const handleStatusChange = (invoice: Invoice, status: string) => {
+    setStatusError(null);
+    setPendingStatuses((prev) => {
+      const next = { ...prev };
+      if (status === invoice.status) {
+        delete next[invoice.id];
+      } else {
+        next[invoice.id] = status;
+      }
+      return next;
+    });
+  };
+
+  const handleStatusValidate = async (invoice: Invoice) => {
+    if (invoice.statusLocked) {
+      return;
+    }
+    const nextStatus = pendingStatuses[invoice.id];
+    if (!nextStatus || nextStatus === invoice.status) {
+      return;
+    }
+    setUpdatingId(invoice.id);
+    setStatusError(null);
     try {
-      await updateInvoice.mutateAsync({ id: invoiceId, status });
+      await updateInvoice.mutateAsync({ id: invoice.id, status: nextStatus });
+      setPendingStatuses((prev) => {
+        const next = { ...prev };
+        delete next[invoice.id];
+        return next;
+      });
+    } catch {
+      setStatusError('Mise a jour du statut impossible.');
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleStatusUnlock = async (invoice: Invoice) => {
+    if (!invoice.statusLocked) {
+      return;
+    }
+    setUpdatingId(invoice.id);
+    setStatusError(null);
+    try {
+      await unlockInvoice.mutateAsync(invoice.id);
+      setPendingStatuses((prev) => {
+        const next = { ...prev };
+        delete next[invoice.id];
+        return next;
+      });
+    } catch {
+      setStatusError('Deblocage du statut impossible.');
     } finally {
       setUpdatingId(null);
     }
@@ -188,6 +415,12 @@ export function InvoicesPage() {
     }
   }, [focusId, activeInvoices, paidInvoices, archivedInvoices]);
 
+  useEffect(() => {
+    if (Object.keys(pendingStatuses).length > 0) {
+      setPendingStatuses({});
+    }
+  }, [invoices]);
+
   const handleResetFilters = () => {
     setSearchText('');
     setFilterOrganizationId('');
@@ -205,6 +438,7 @@ export function InvoicesPage() {
   return (
     <section>
       <h2>Facturation</h2>
+      {statusError ? <p style={{ color: '#b91c1c' }}>{statusError}</p> : null}
       <div style={filterPanelStyle}>
         <div style={filterRowStyle}>
           <label style={filterLabelStyle}>
@@ -301,38 +535,35 @@ export function InvoicesPage() {
             ) : (
               <table style={tableStyle}>
                 <thead>
-                <tr>
-                  <th style={cell}>Reference</th>
-                  <th style={cell}>Organisation</th>
-                  <th style={cell}>Statut</th>
-                  <th style={cell}>Montant TTC</th>
-                </tr>
-              </thead>
-              <tbody>
-                {activeInvoices.map((invoice) => (
-                  <tr key={invoice.id} style={invoice.id === focusId ? focusedRowStyle : undefined}>
-                    <td style={cell}>{invoice.reference}</td>
-                    <td style={cell}>
-                      {organizationMap.get(
-                        estimateOrganizationMap.get(orderEstimateMap.get(invoice.orderId) ?? '') ?? '',
-                      ) ?? '-'}
-                    </td>
-                    <td style={cell}>
-                      <select
-                        value={invoice.status}
-                        onChange={(event) => handleStatusChange(invoice.id, event.target.value)}
-                        disabled={updateInvoice.isPending && updatingId === invoice.id}
-                        >
-                          {INVOICE_STATUS_OPTIONS.map((status) => (
-                            <option key={status.value} value={status.value}>
-                              {status.label}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td style={cell}>{invoice.amountTTC.toFixed(2)} ?</td>
-                    </tr>
-                  ))}
+                  <tr>
+                    <th style={cell}>Reference</th>
+                    <th style={cell}>Organisation</th>
+                    <th style={cell}>Statut</th>
+                    <th style={cell}>Montant TTC</th>
+                    <th style={cell}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeInvoices.map((invoice) => {
+                    const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
+                    const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
+                    const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    return (
+                      <InvoiceRow
+                        key={invoice.id}
+                        invoice={invoice}
+                        organizationName={organizationName}
+                        isFocused={invoice.id === focusId}
+                        pendingStatus={pendingStatuses[invoice.id]}
+                        isUpdating={
+                          (updateInvoice.isPending || unlockInvoice.isPending) && updatingId === invoice.id
+                        }
+                        onStatusChange={handleStatusChange}
+                        onValidateStatus={handleStatusValidate}
+                        onUnlockStatus={handleStatusUnlock}
+                      />
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -355,33 +586,30 @@ export function InvoicesPage() {
                     <th style={cell}>Organisation</th>
                     <th style={cell}>Statut</th>
                     <th style={cell}>Montant TTC</th>
+                    <th style={cell}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {paidInvoices.map((invoice) => (
-                    <tr key={invoice.id} style={invoice.id === focusId ? focusedRowStyle : undefined}>
-                      <td style={cell}>{invoice.reference}</td>
-                      <td style={cell}>
-                        {organizationMap.get(
-                          estimateOrganizationMap.get(orderEstimateMap.get(invoice.orderId) ?? '') ?? '',
-                        ) ?? '-'}
-                      </td>
-                      <td style={cell}>
-                        <select
-                          value={invoice.status}
-                          onChange={(event) => handleStatusChange(invoice.id, event.target.value)}
-                          disabled={updateInvoice.isPending && updatingId === invoice.id}
-                        >
-                          {INVOICE_STATUS_OPTIONS.map((status) => (
-                            <option key={status.value} value={status.value}>
-                              {status.label}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td style={cell}>{invoice.amountTTC.toFixed(2)} ?</td>
-                    </tr>
-                  ))}
+                  {paidInvoices.map((invoice) => {
+                    const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
+                    const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
+                    const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    return (
+                      <InvoiceRow
+                        key={invoice.id}
+                        invoice={invoice}
+                        organizationName={organizationName}
+                        isFocused={invoice.id === focusId}
+                        pendingStatus={pendingStatuses[invoice.id]}
+                        isUpdating={
+                          (updateInvoice.isPending || unlockInvoice.isPending) && updatingId === invoice.id
+                        }
+                        onStatusChange={handleStatusChange}
+                        onValidateStatus={handleStatusValidate}
+                        onUnlockStatus={handleStatusUnlock}
+                      />
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -404,33 +632,30 @@ export function InvoicesPage() {
                       <th style={cell}>Organisation</th>
                       <th style={cell}>Statut</th>
                       <th style={cell}>Montant TTC</th>
+                      <th style={cell}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {archivedInvoices.map((invoice) => (
-                      <tr key={invoice.id} style={invoice.id === focusId ? focusedRowStyle : undefined}>
-                        <td style={cell}>{invoice.reference}</td>
-                        <td style={cell}>
-                          {organizationMap.get(
-                            estimateOrganizationMap.get(orderEstimateMap.get(invoice.orderId) ?? '') ?? '',
-                          ) ?? '-'}
-                        </td>
-                        <td style={cell}>
-                          <select
-                            value={invoice.status}
-                            onChange={(event) => handleStatusChange(invoice.id, event.target.value)}
-                            disabled={updateInvoice.isPending && updatingId === invoice.id}
-                          >
-                            {INVOICE_STATUS_OPTIONS.map((status) => (
-                              <option key={status.value} value={status.value}>
-                                {status.label}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td style={cell}>{invoice.amountTTC.toFixed(2)} ?</td>
-                      </tr>
-                    ))}
+                    {archivedInvoices.map((invoice) => {
+                      const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
+                      const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
+                      const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                      return (
+                        <InvoiceRow
+                          key={invoice.id}
+                          invoice={invoice}
+                          organizationName={organizationName}
+                          isFocused={invoice.id === focusId}
+                          pendingStatus={pendingStatuses[invoice.id]}
+                          isUpdating={
+                            (updateInvoice.isPending || unlockInvoice.isPending) && updatingId === invoice.id
+                          }
+                          onStatusChange={handleStatusChange}
+                          onValidateStatus={handleStatusValidate}
+                          onUnlockStatus={handleStatusUnlock}
+                        />
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -490,6 +715,32 @@ const cell: React.CSSProperties = {
   padding: '10px 8px',
   borderBottom: '1px solid #e2e8f0',
   textAlign: 'left',
+};
+
+const detailTableStyle: React.CSSProperties = {
+  width: '100%',
+  borderCollapse: 'collapse',
+  background: '#fff',
+};
+
+const detailCell: React.CSSProperties = {
+  padding: '8px 6px',
+  borderBottom: '1px solid #e2e8f0',
+  textAlign: 'left',
+  verticalAlign: 'top',
+};
+
+const detailPanelCell: React.CSSProperties = {
+  padding: 12,
+  background: '#f8fafc',
+};
+
+const detailLabelStyle: React.CSSProperties = {
+  margin: 0,
+  color: '#64748b',
+  fontSize: 12,
+  fontWeight: 600,
+  textTransform: 'uppercase',
 };
 
 const focusedRowStyle: React.CSSProperties = {

@@ -9,6 +9,9 @@ export class UpdateTaskDto {
   description?: string | null;
 
   @IsOptional()
+  comment?: string | null;
+
+  @IsOptional()
   assigneeId?: string;
 
   @IsOptional()

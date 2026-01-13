@@ -88,6 +88,17 @@ const getErrorMessage = (error: unknown, fallback: string) => {
   return fallback;
 };
 
+const downloadBlob = (blob: Blob, filename: string) => {
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+};
+
 const buildTitle = (lines: NormalizedLine[]) => {
   if (lines.length === 1) {
     return `Proposition ${lines[0].label}`;
@@ -118,7 +129,11 @@ export function EstimateEditorPage() {
   const [initializedId, setInitializedId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showValidation, setShowValidation] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [isDownloading, setIsDownloading] = useState(false);
   const [status, setStatus] = useState('DRAFT');
+  const [note, setNote] = useState('');
+  const [subject, setSubject] = useState('');
 
   const estimate = editingId ? estimates.find((item) => item.id === editingId) : undefined;
   const isLocked = Boolean(editingId && orders.some((order) => order.estimateId === editingId));
@@ -169,6 +184,8 @@ export function EstimateEditorPage() {
     setLines(editLines.length > 0 ? editLines : [createFreeLine()]);
     setInitializedId(estimate.id);
     setStatus(estimate.status);
+    setNote(estimate.notes ?? '');
+    setSubject(estimate.title ?? '');
     setShowValidation(false);
   }, [isEditing, estimate, catalogMap, catalog.length, initializedId]);
 
@@ -194,6 +211,8 @@ export function EstimateEditorPage() {
   useEffect(() => {
     if (!isEditing) {
       setStatus('DRAFT');
+      setNote('');
+      setSubject('');
     }
   }, [isEditing]);
 
@@ -258,6 +277,22 @@ export function EstimateEditorPage() {
     };
   }, [lines, catalogMap]);
 
+  const handleDownloadPdf = async () => {
+    if (!estimate) {
+      return;
+    }
+    setPdfError(null);
+    setIsDownloading(true);
+    try {
+      const blob = await ApiClient.getEstimatePdf(estimate.id);
+      downloadBlob(blob, `devis-${estimate.reference}.pdf`);
+    } catch (error) {
+      setPdfError(getErrorMessage(error, 'Export PDF impossible.'));
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
   const hasInvalidLines = preview.invalidLineIds.size > 0;
 
   const handleLineChange = (lineId: string, patch: Partial<LineInput>) => {
@@ -274,6 +309,23 @@ export function EstimateEditorPage() {
 
   const handleAddFreeLine = () => {
     setLines((current) => [...current, createFreeLine()]);
+  };
+
+  const handleMoveLine = (lineId: string, direction: -1 | 1) => {
+    setLines((current) => {
+      const index = current.findIndex((line) => line.id === lineId);
+      if (index === -1) {
+        return current;
+      }
+      const nextIndex = index + direction;
+      if (nextIndex < 0 || nextIndex >= current.length) {
+        return current;
+      }
+      const next = [...current];
+      const [moved] = next.splice(index, 1);
+      next.splice(nextIndex, 0, moved);
+      return next;
+    });
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -293,23 +345,25 @@ export function EstimateEditorPage() {
       return;
     }
 
-    const title = buildTitle(preview.normalizedLines);
+    const resolvedTitle = subject.trim() || buildTitle(preview.normalizedLines);
     setIsSubmitting(true);
     try {
       if (editingId) {
         await updateEstimate({
           id: editingId,
           data: {
-            title,
+            title: resolvedTitle,
             status,
+            notes: note,
             lines: preview.normalizedLines,
           },
         });
       } else {
         await createEstimate({
           organizationId,
-          title,
+          title: resolvedTitle,
           status,
+          notes: note,
           lines: preview.normalizedLines,
         });
       }
@@ -359,10 +413,19 @@ export function EstimateEditorPage() {
           <h2>{isEditing ? 'Edition devis' : 'Nouveau devis'}</h2>
           <p>{isEditing ? `Devis ${estimate?.reference ?? ''}` : 'Creez un nouveau devis.'}</p>
         </div>
-        <button type="button" onClick={() => navigate('/estimates')}>
-          Retour a la liste
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {isEditing && estimate ? (
+            <button type="button" onClick={handleDownloadPdf} disabled={isDownloading}>
+              {isDownloading ? 'Export...' : 'Exporter PDF'}
+            </button>
+          ) : null}
+          <button type="button" onClick={() => navigate('/estimates')}>
+            Retour a la liste
+          </button>
+        </div>
       </header>
+
+      {pdfError ? <p style={{ color: '#b91c1c' }}>{pdfError}</p> : null}
 
       {isEditing && estimate ? (
         <div style={editingBannerStyle}>
@@ -388,6 +451,14 @@ export function EstimateEditorPage() {
             ))}
           </select>
         </label>
+        <label style={{ maxWidth: 520 }}>
+          Objet
+          <input
+            value={subject}
+            onChange={(event) => setSubject(event.target.value)}
+            placeholder="Ex: Proposition scan 3D"
+          />
+        </label>
         <label style={{ maxWidth: 240 }}>
           Statut
           <select value={status} onChange={(event) => setStatus(event.target.value)}>
@@ -397,6 +468,15 @@ export function EstimateEditorPage() {
             <option value="REJECTED">Refuse</option>
             <option value="ARCHIVED">Archive</option>
           </select>
+        </label>
+        <label style={{ maxWidth: 520 }}>
+          Notes
+          <textarea
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            rows={4}
+            placeholder="Notes internes ou conditions particulieres."
+          />
         </label>
 
         <div style={{ display: 'grid', gap: 12 }}>
@@ -416,9 +496,25 @@ export function EstimateEditorPage() {
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                   <strong>Ligne {index + 1}</strong>
-                  <button type="button" onClick={() => handleRemoveLine(line.id)}>
-                    Supprimer ligne
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveLine(line.id, -1)}
+                      disabled={index === 0}
+                    >
+                      Monter
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveLine(line.id, 1)}
+                      disabled={index === lines.length - 1}
+                    >
+                      Descendre
+                    </button>
+                    <button type="button" onClick={() => handleRemoveLine(line.id)}>
+                      Supprimer ligne
+                    </button>
+                  </div>
                 </div>
 
                 {line.kind === 'catalog' ? (
@@ -522,7 +618,11 @@ export function EstimateEditorPage() {
           <button type="button" onClick={handleAddFreeLine}>
             Ajouter ligne libre
           </button>
-          <button type="submit" disabled={isSubmitting}>
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            style={isSubmitting ? ctaButtonDisabledStyle : ctaButtonStyle}
+          >
             {isEditing ? 'Mettre a jour devis' : 'Creer devis'}
           </button>
         </div>
@@ -573,4 +673,23 @@ const previewCardStyle: React.CSSProperties = {
   borderRadius: 10,
   padding: 12,
   border: '1px solid #e2e8f0',
+};
+
+const ctaButtonStyle: React.CSSProperties = {
+  background: '#0ea5e9',
+  color: '#fff',
+  border: '1px solid #0ea5e9',
+  padding: '10px 18px',
+  fontWeight: 700,
+  fontSize: 15,
+  borderRadius: 10,
+  boxShadow: '0 6px 14px rgba(14, 165, 233, 0.25)',
+  cursor: 'pointer',
+};
+
+const ctaButtonDisabledStyle: React.CSSProperties = {
+  ...ctaButtonStyle,
+  opacity: 0.6,
+  cursor: 'not-allowed',
+  boxShadow: 'none',
 };

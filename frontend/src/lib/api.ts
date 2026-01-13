@@ -7,10 +7,13 @@ import type {
   Contact,
   CompanySettings,
   Estimate,
+  ImportPreviewResult,
+  ImportResult,
   Organization,
   Order,
   OrderDetail,
   Invoice,
+  InvoiceDetail,
   OrganizationSummary,
   Task,
 } from './types';
@@ -139,6 +142,10 @@ export const ApiClient = {
     const { data } = await api.put<Estimate>(`/estimates/${id}`, payload);
     return data;
   },
+  async getEstimatePdf(id: string): Promise<Blob> {
+    const { data } = await api.get(`/estimates/${id}/pdf`, { responseType: 'blob' });
+    return data as Blob;
+  },
   async getOrders(params?: { includeArchived?: boolean }): Promise<Order[]> {
     const { data } = await api.get<Order[]>('/orders', { params });
     return data;
@@ -166,12 +173,24 @@ export const ApiClient = {
     const { data } = await api.get<Invoice[]>('/invoices', { params });
     return data;
   },
+  async getInvoiceDetails(id: string): Promise<InvoiceDetail> {
+    const { data } = await api.get<InvoiceDetail>(`/invoices/${id}/details`);
+    return data;
+  },
   async createInvoice(payload: { orderId: string }): Promise<Invoice> {
     const { data } = await api.post<Invoice>('/invoices', payload);
     return data;
   },
   async updateInvoice(id: string, payload: { status: string }): Promise<Invoice> {
     const { data } = await api.put<Invoice>(`/invoices/${id}`, payload);
+    return data;
+  },
+  async lockInvoiceStatus(id: string, status: string): Promise<Invoice> {
+    const { data } = await api.post<Invoice>(`/invoices/${id}/lock`, { status });
+    return data;
+  },
+  async unlockInvoiceStatus(id: string): Promise<Invoice> {
+    const { data } = await api.post<Invoice>(`/invoices/${id}/unlock`);
     return data;
   },
   async getTasks(assigneeId?: string): Promise<Task[]> {
@@ -181,6 +200,7 @@ export const ApiClient = {
   async createTask(payload: {
     title: string;
     description?: string;
+    comment?: string;
     assigneeId: string;
     dueDate?: string;
     status?: string;
@@ -194,6 +214,7 @@ export const ApiClient = {
     payload: {
       title?: string;
       description?: string | null;
+      comment?: string | null;
       assigneeId?: string;
       dueDate?: string | null;
       status?: string;
@@ -233,8 +254,46 @@ export const ApiClient = {
     );
     return data;
   },
-  async exportData(params: { type: string; format: 'csv' | 'json'; from?: string; to?: string }): Promise<Blob> {
+  async exportData(params: {
+    type: string;
+    format: 'csv' | 'json';
+    from?: string;
+    to?: string;
+    includeContacts?: boolean;
+  }): Promise<Blob> {
     const { data } = await api.get('/settings/exports', { params, responseType: 'blob' });
     return data as Blob;
+  },
+  async previewImport(payload: {
+    type: 'organizations' | 'contacts';
+    format?: 'csv' | 'json';
+    file: File;
+  }): Promise<ImportPreviewResult> {
+    const formData = new FormData();
+    formData.append('type', payload.type);
+    if (payload.format) {
+      formData.append('format', payload.format);
+    }
+    formData.append('file', payload.file);
+    const { data } = await api.post<ImportPreviewResult>('/settings/imports/preview', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return data;
+  },
+  async importData(payload: {
+    type: 'organizations' | 'contacts';
+    format?: 'csv' | 'json';
+    file: File;
+  }): Promise<ImportResult> {
+    const formData = new FormData();
+    formData.append('type', payload.type);
+    if (payload.format) {
+      formData.append('format', payload.format);
+    }
+    formData.append('file', payload.file);
+    const { data } = await api.post<ImportResult>('/settings/imports', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return data;
   },
 };

@@ -41,7 +41,6 @@ const getErrorMessage = (error: unknown, fallback: string) => {
 type OrderCardProps = {
   order: Order;
   organizationName?: string;
-  hasInvoice: boolean;
   assignees: AuthUser[];
   isAdmin: boolean;
   onCreateInvoice: (orderId: string) => Promise<void>;
@@ -52,13 +51,13 @@ type OrderCardProps = {
 function OrderCard({
   order,
   organizationName,
-  hasInvoice,
   assignees,
   isAdmin,
   onCreateInvoice,
   isCreatingInvoice,
   isFocused,
 }: OrderCardProps) {
+  const hasInvoice = order.hasInvoice;
   const queryClient = useQueryClient();
   const [isExpanded, setIsExpanded] = useState(false);
   const cardRef = useRef<HTMLElement | null>(null);
@@ -134,6 +133,7 @@ function OrderCard({
 
   const isInProgress = order.status === 'IN_PROGRESS';
   const statusLabel = hasInvoice ? 'Facturee' : ORDER_STATUS_LABELS[order.status] ?? order.status;
+  const isAssignmentLocked = hasInvoice || Boolean(order.archivedAt);
   const cardTone = hasInvoice ? 'invoice' : isInProgress ? 'progress' : 'default';
   const toneColors: Record<string, { background: string; border: string; badge: string; badgeText: string }> = {
     invoice: { background: '#ecfdf5', border: '#16a34a', badge: '#bbf7d0', badgeText: '#166534' },
@@ -177,7 +177,7 @@ function OrderCard({
             </span>
           </div>
         </div>
-        <span style={{ fontWeight: 600 }}>{order.totalHT.toFixed(2)} ? HT</span>
+        <span style={{ fontWeight: 600 }}>{order.totalHT.toFixed(2)} EUR HT</span>
       </header>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
         <button type="button" onClick={() => onCreateInvoice(order.id)} disabled={hasInvoice || isCreatingInvoice}>
@@ -230,43 +230,51 @@ function OrderCard({
                         </td>
                         <td style={detailCell}>
                           {isAdmin ? (
-                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                              <select
-                                value={selectedAssigneeId}
-                                onChange={(event) =>
-                                  {
-                                    const nextValue = event.target.value;
-                                    setLineAssignments((prev) => ({
-                                      ...prev,
-                                      [line.id]: nextValue,
-                                    }));
-                                    setAssignmentErrors((prev) => {
-                                      if (!prev[line.id]) {
-                                        return prev;
-                                      }
-                                      const next = { ...prev };
-                                      delete next[line.id];
-                                      return next;
-                                    });
+                            isAssignmentLocked ? (
+                              <span style={{ color: '#64748b' }}>
+                                {hasInvoice
+                                  ? 'Attribution verrouillee (commande facturee).'
+                                  : 'Attribution verrouillee (commande archivee).'}
+                              </span>
+                            ) : (
+                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                <select
+                                  value={selectedAssigneeId}
+                                  onChange={(event) =>
+                                    {
+                                      const nextValue = event.target.value;
+                                      setLineAssignments((prev) => ({
+                                        ...prev,
+                                        [line.id]: nextValue,
+                                      }));
+                                      setAssignmentErrors((prev) => {
+                                        if (!prev[line.id]) {
+                                          return prev;
+                                        }
+                                        const next = { ...prev };
+                                        delete next[line.id];
+                                        return next;
+                                      });
+                                    }
                                   }
-                                }
-                                disabled={assignees.length === 0}
-                              >
-                                <option value="">Choisir un collaborateur</option>
-                                {assignees.map((user) => (
-                                  <option key={user.id} value={user.id}>
-                                    {user.firstName} {user.lastName} ({ROLE_LABELS[user.role]})
-                                  </option>
-                                ))}
-                              </select>
-                              <button
-                                type="button"
-                                onClick={() => handleAssignLine(line.id)}
-                                disabled={!selectedAssigneeId || isAssigning || isUnchanged}
-                              >
-                                {isAssigning ? 'Attribution...' : isUnchanged ? 'Attribue' : 'Assigner'}
-                              </button>
-                            </div>
+                                  disabled={assignees.length === 0}
+                                >
+                                  <option value="">Choisir un collaborateur</option>
+                                  {assignees.map((user) => (
+                                    <option key={user.id} value={user.id}>
+                                      {user.firstName} {user.lastName} ({ROLE_LABELS[user.role]})
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAssignLine(line.id)}
+                                  disabled={!selectedAssigneeId || isAssigning || isUnchanged}
+                                >
+                                  {isAssigning ? 'Attribution...' : isUnchanged ? 'Attribue' : 'Assigner'}
+                                </button>
+                              </div>
+                            )
                           ) : (
                             <span style={{ color: '#64748b' }}>Attribution reservee aux admins.</span>
                           )}
@@ -313,10 +321,6 @@ export function OrdersPage() {
     queryKey: ['estimates', { includeArchived: showArchived }],
     queryFn: () => ApiClient.getEstimates({ includeArchived: showArchived }),
   });
-  const { data: invoices = [] } = useQuery({
-    queryKey: ['invoices'],
-    queryFn: () => ApiClient.getInvoices(),
-  });
   const { data: organizations = [] } = useOrganizations();
   const { data: assignees = [] } = useQuery({
     queryKey: ['assignees'],
@@ -327,6 +331,7 @@ export function OrdersPage() {
   const createInvoice = useMutation({
     mutationFn: (orderId: string) => ApiClient.createInvoice({ orderId }),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['orders'] });
       queryClient.invalidateQueries({ queryKey: ['invoices'] });
       queryClient.invalidateQueries({ queryKey: ['tasks'] });
     },
@@ -342,10 +347,6 @@ export function OrdersPage() {
     }
   };
 
-  const invoicedOrderIds = useMemo(
-    () => new Set(invoices.map((invoice) => invoice.orderId)),
-    [invoices],
-  );
   const estimateOrganizationMap = useMemo(
     () => new Map(estimates.map((estimate) => [estimate.id, estimate.organizationId])),
     [estimates],
@@ -437,16 +438,12 @@ export function OrdersPage() {
   ]);
 
   const activeOrders = useMemo(
-    () =>
-      filteredOrders.filter(
-        (order) => !order.archivedAt && !invoicedOrderIds.has(order.id),
-      ),
-    [filteredOrders, invoicedOrderIds],
+    () => filteredOrders.filter((order) => !order.archivedAt && !order.hasInvoice),
+    [filteredOrders],
   );
   const invoicedOrders = useMemo(
-    () =>
-      filteredOrders.filter((order) => !order.archivedAt && invoicedOrderIds.has(order.id)),
-    [filteredOrders, invoicedOrderIds],
+    () => filteredOrders.filter((order) => !order.archivedAt && order.hasInvoice),
+    [filteredOrders],
   );
   const archivedOrders = useMemo(
     () => filteredOrders.filter((order) => Boolean(order.archivedAt)),
@@ -586,14 +583,13 @@ export function OrdersPage() {
                 {activeOrders.map((order) => (
                   <OrderCard
                     key={order.id}
-                  order={order}
-                  organizationName={
-                    organizationMap.get(estimateOrganizationMap.get(order.estimateId) ?? '') ?? ''
-                  }
-                  hasInvoice={invoicedOrderIds.has(order.id)}
-                  assignees={assignees}
-                  isAdmin={isAdmin}
-                  onCreateInvoice={handleCreateInvoice}
+                    order={order}
+                    organizationName={
+                      organizationMap.get(estimateOrganizationMap.get(order.estimateId) ?? '') ?? ''
+                    }
+                    assignees={assignees}
+                    isAdmin={isAdmin}
+                    onCreateInvoice={handleCreateInvoice}
                     isCreatingInvoice={createInvoice.isPending}
                     isFocused={order.id === focusId}
                   />
@@ -616,14 +612,13 @@ export function OrdersPage() {
                 {invoicedOrders.map((order) => (
                   <OrderCard
                     key={order.id}
-                  order={order}
-                  organizationName={
-                    organizationMap.get(estimateOrganizationMap.get(order.estimateId) ?? '') ?? ''
-                  }
-                  hasInvoice
-                  assignees={assignees}
-                  isAdmin={isAdmin}
-                  onCreateInvoice={handleCreateInvoice}
+                    order={order}
+                    organizationName={
+                      organizationMap.get(estimateOrganizationMap.get(order.estimateId) ?? '') ?? ''
+                    }
+                    assignees={assignees}
+                    isAdmin={isAdmin}
+                    onCreateInvoice={handleCreateInvoice}
                     isCreatingInvoice={createInvoice.isPending}
                     isFocused={order.id === focusId}
                   />
@@ -650,7 +645,6 @@ export function OrdersPage() {
                       organizationName={
                         organizationMap.get(estimateOrganizationMap.get(order.estimateId) ?? '') ?? ''
                       }
-                      hasInvoice={invoicedOrderIds.has(order.id)}
                       assignees={assignees}
                       isAdmin={isAdmin}
                       onCreateInvoice={handleCreateInvoice}

@@ -45,6 +45,17 @@ const getSnapshotLineCount = (snapshot: unknown) => {
 
 const formatDate = (value: string) => new Date(value).toLocaleDateString('fr-FR');
 
+const downloadBlob = (blob: Blob, filename: string) => {
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+};
+
 const ESTIMATE_STATUS_LABELS: Record<string, string> = {
   DRAFT: 'Brouillon',
   SENT: 'Envoye',
@@ -151,6 +162,8 @@ export function EstimatesPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [creatingEstimateId, setCreatingEstimateId] = useState<string | null>(null);
   const [duplicatingEstimateId, setDuplicatingEstimateId] = useState<string | null>(null);
+  const [downloadingEstimateId, setDownloadingEstimateId] = useState<string | null>(null);
+  const [pdfErrorMessage, setPdfErrorMessage] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
   const [filterOrganizationId, setFilterOrganizationId] = useState('');
   const [filterArticleId, setFilterArticleId] = useState('');
@@ -207,6 +220,19 @@ export function EstimatesPage() {
       setErrorMessage(getErrorMessage(error, 'Duplication impossible.'));
     } finally {
       setDuplicatingEstimateId(null);
+    }
+  };
+
+  const handleDownloadPdf = async (estimate: Estimate) => {
+    setPdfErrorMessage(null);
+    setDownloadingEstimateId(estimate.id);
+    try {
+      const blob = await ApiClient.getEstimatePdf(estimate.id);
+      downloadBlob(blob, `devis-${estimate.reference}.pdf`);
+    } catch (error) {
+      setPdfErrorMessage(getErrorMessage(error, 'Export PDF impossible.'));
+    } finally {
+      setDownloadingEstimateId(null);
     }
   };
 
@@ -382,12 +408,17 @@ export function EstimatesPage() {
           <h2>Devis</h2>
           <p>Consultez vos devis et convertissez-les en commande.</p>
         </div>
-        <button type="button" onClick={() => navigate('/estimates/new')}>
+        <button
+          type="button"
+          onClick={() => navigate('/estimates/new')}
+          style={ctaButtonStyle}
+        >
           Creer un devis
         </button>
       </header>
 
       {errorMessage ? <p style={{ color: '#b91c1c' }}>{errorMessage}</p> : null}
+      {pdfErrorMessage ? <p style={{ color: '#b91c1c' }}>{pdfErrorMessage}</p> : null}
 
       {estimates.length === 0 ? (
         <p>Aucun devis.</p>
@@ -511,10 +542,12 @@ export function EstimatesPage() {
                         isCreateOrderPending={createOrder.isPending}
                         creatingEstimateId={creatingEstimateId}
                         duplicatingEstimateId={duplicatingEstimateId}
+                        downloadingEstimateId={downloadingEstimateId}
                         expandedEstimateId={expandedEstimateId}
                         setExpandedEstimateId={setExpandedEstimateId}
                         handleCreateOrder={handleCreateOrder}
                         handleDuplicateEstimate={handleDuplicateEstimate}
+                        handleDownloadPdf={handleDownloadPdf}
                         navigate={navigate}
                       />
                     ))}
@@ -543,10 +576,12 @@ export function EstimatesPage() {
                         isCreateOrderPending={createOrder.isPending}
                         creatingEstimateId={creatingEstimateId}
                         duplicatingEstimateId={duplicatingEstimateId}
+                        downloadingEstimateId={downloadingEstimateId}
                         expandedEstimateId={expandedEstimateId}
                         setExpandedEstimateId={setExpandedEstimateId}
                         handleCreateOrder={handleCreateOrder}
                         handleDuplicateEstimate={handleDuplicateEstimate}
+                        handleDownloadPdf={handleDownloadPdf}
                         navigate={navigate}
                       />
                     ))}
@@ -575,10 +610,12 @@ export function EstimatesPage() {
                         isCreateOrderPending={createOrder.isPending}
                         creatingEstimateId={creatingEstimateId}
                         duplicatingEstimateId={duplicatingEstimateId}
+                        downloadingEstimateId={downloadingEstimateId}
                         expandedEstimateId={expandedEstimateId}
                         setExpandedEstimateId={setExpandedEstimateId}
                         handleCreateOrder={handleCreateOrder}
                         handleDuplicateEstimate={handleDuplicateEstimate}
+                        handleDownloadPdf={handleDownloadPdf}
                         navigate={navigate}
                       />
                     ))}
@@ -607,10 +644,12 @@ export function EstimatesPage() {
                           isCreateOrderPending={createOrder.isPending}
                           creatingEstimateId={creatingEstimateId}
                           duplicatingEstimateId={duplicatingEstimateId}
+                          downloadingEstimateId={downloadingEstimateId}
                           expandedEstimateId={expandedEstimateId}
                           setExpandedEstimateId={setExpandedEstimateId}
                           handleCreateOrder={handleCreateOrder}
                           handleDuplicateEstimate={handleDuplicateEstimate}
+                          handleDownloadPdf={handleDownloadPdf}
                           navigate={navigate}
                         />
                       ))}
@@ -632,6 +671,18 @@ const headerStyle: React.CSSProperties = {
   justifyContent: 'space-between',
   gap: 16,
   flexWrap: 'wrap',
+};
+
+const ctaButtonStyle: React.CSSProperties = {
+  background: '#0ea5e9',
+  color: '#fff',
+  border: '1px solid #0ea5e9',
+  padding: '10px 18px',
+  fontWeight: 700,
+  fontSize: 15,
+  borderRadius: 10,
+  boxShadow: '0 6px 14px rgba(14, 165, 233, 0.25)',
+  cursor: 'pointer',
 };
 
 const estimateCardStyle: React.CSSProperties = {
@@ -735,10 +786,12 @@ type EstimateCardProps = {
   isCreateOrderPending: boolean;
   creatingEstimateId: string | null;
   duplicatingEstimateId: string | null;
+  downloadingEstimateId: string | null;
   expandedEstimateId: string | null;
   setExpandedEstimateId: (value: string | null) => void;
   handleCreateOrder: (estimateId: string) => Promise<void>;
   handleDuplicateEstimate: (estimateId: string) => Promise<void>;
+  handleDownloadPdf: (estimate: Estimate) => Promise<void>;
   navigate: ReturnType<typeof useNavigate>;
 };
 
@@ -750,10 +803,12 @@ function EstimateCard({
   isCreateOrderPending,
   creatingEstimateId,
   duplicatingEstimateId,
+  downloadingEstimateId,
   expandedEstimateId,
   setExpandedEstimateId,
   handleCreateOrder,
   handleDuplicateEstimate,
+  handleDownloadPdf,
   navigate,
 }: EstimateCardProps) {
   const historyEntries = [...(estimate.history ?? [])].sort((a, b) => b.version - a.version);
@@ -761,6 +816,7 @@ function EstimateCard({
   const hasOrder = orderedEstimateIds.has(estimate.id);
   const isCreating = isCreateOrderPending && creatingEstimateId === estimate.id;
   const isDuplicating = duplicatingEstimateId === estimate.id;
+  const isDownloading = downloadingEstimateId === estimate.id;
   const cardVariant = getCardVariant(estimate.status, hasOrder);
   const isFocused = estimate.id === focusId;
 
@@ -804,6 +860,13 @@ function EstimateCard({
             </button>
             <button
               type="button"
+              onClick={() => handleDownloadPdf(estimate)}
+              disabled={isDownloading}
+            >
+              {isDownloading ? 'Export...' : 'Exporter PDF'}
+            </button>
+            <button
+              type="button"
               onClick={() => setExpandedEstimateId(isExpanded ? null : estimate.id)}
             >
               {isExpanded ? 'Masquer versions' : 'Voir versions'}
@@ -834,6 +897,13 @@ function EstimateCard({
               disabled={hasOrder}
             >
               {hasOrder ? 'Modifier (verrouille)' : 'Modifier'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadPdf(estimate)}
+              disabled={isDownloading}
+            >
+              {isDownloading ? 'Export...' : 'Exporter PDF'}
             </button>
             <button
               type="button"

@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { UserRole } from '@prisma/client';
 
 import { CreateEstimateDto, UpdateEstimateDto } from './dto/create-estimate.dto';
@@ -18,6 +19,14 @@ export class EstimatesController {
   @Get(':id')
   async byId(@Param('id') id: string): Promise<EstimateEntity> {
     return this.service.get(id);
+  }
+
+  @Get(':id/pdf')
+  async pdf(@Param('id') id: string, @Res() res: Response): Promise<void> {
+    const result = await this.service.getPdf(id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+    res.status(200).send(result.buffer);
   }
 
   @Post()

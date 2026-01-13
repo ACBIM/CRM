@@ -1,3 +1,7 @@
+réécrit, met à jour les fichiers : 
+- codex-handover.md
+- codex-notes.md
+
 Les commandes clées :
 
 http://localhost:5173
@@ -5,6 +9,13 @@ http://localhost:5173
 Power shell
 refaire la BUILD : 
 docker compose -f C:\DEV\APP\CRM\infrastructure\docker-compose.dev.yml up -d --build
+
+docker compose -f C:\DEV\APP\CRM\infrastructure\docker-compose.dev.yml build frontend
+docker compose -f C:\DEV\APP\CRM\infrastructure\docker-compose.dev.yml up -d frontend
+
+docker compose -f C:\DEV\APP\CRM\infrastructure\docker-compose.dev.yml up --build -d backend
+docker compose -f C:\DEV\APP\CRM\infrastructure\docker-compose.dev.yml up -d --build
+
 
 reset la BD et backend: 
 docker compose -f C:\DEV\APP\CRM\infrastructure\docker-compose.dev.yml exec backend pnpm prisma:migrate
@@ -15,6 +26,8 @@ Invoke-RestMethod -Method Post -Uri http://localhost:4000/api/auth/setup -Conten
 
 
 Question ?
+
+0) Système de classement, arborescence des dossier ?
 
 1) Archivage “fin d’année” (recommandation simple)
 
@@ -34,9 +47,26 @@ Ou seulement celles “facturées / payées” ?
 Et quid des devis refusés ?
 
 - Tableau de bord, quelles tuiles items pour une vue rapide
+
 - Devis, garde ton nos indices, 2D, 3D, D, T, ... ou numérotation simple car maintenant ces rangé part articles ?
+- Faire apparaitre la sous traitance, comment ? seulement sur le CA est tableau de synthèse ?
 
-Faire apparaitre la sous traitance, comment ? seulement sur le CA est tableau de synthèse ?
+- Gestion des tâches, rajouter la possibilité de commmentaires ? + autres ?
 
-Gestion des tâches, rajouter la possibilité de commmentaires ? + autres ?
 
+Suite de l'audit : 
+
+Moyen: l’import ne dédoublonne pas les doublons présents dans le même fichier (matching basé uniquement sur l’état DB), donc un fichier avec la même organisation/contact 2x créera 2 entrées. settings.service.ts (line 487)
+Moyen: le parser CSV ne gère pas les champs multiligne entre guillemets (notes/adresse avec retours ligne), donc lignes “cassées” sans erreur explicite. settings.service.ts (line 1045)
+Faible (sécurité): pas de rate‑limit sur /auth/login et /auth/setup, risque brute‑force si exposé. auth.controller.ts (line 20)
+Faible (donnée): logo/pied de page acceptent n’importe quelle taille en base64, risque d’échec JSON 10MB ou gonflement DB. SettingsPage.tsx (line 151) update-company-settings.dto.ts (line 1)
+UX / guidage
+
+Les erreurs API (orders/invoices/estimates) ne sont pas affichées, ce qui donne des listes vides sans explication en cas de 500/401. OrdersPage.tsx (line 308) InvoicesPage.tsx (line 41)
+Inputs login sans autocomplete, d’où les warnings et moins de confort. LoginPage.tsx (line 51)
+Affichage monnaie incohérent (EUR/€, parfois “?”), mieux via Intl.NumberFormat pour éviter l’encodage/typographie. OrdersPage.tsx (line 180) InvoicesPage.tsx (line 333)
+Import: pas de modèle téléchargeable ni de rappel clair des colonnes obligatoires; un template CSV/JSON réduirait les erreurs. SettingsPage.tsx (line 653)
+Questions / hypothèses
+
+Tu confirmes qu’on bloque l’assignation de tâches si une facture existe ou si la commande est archivée ?
+Tu veux que l’import puisse “vider” des champs (ex: supprimer un email) et qu’on dédoublonne aussi à l’intérieur du fichier ?

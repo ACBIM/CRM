@@ -1,5 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { Order, OrderStatus as PrismaOrderStatus, Prisma, TaskStatus } from '@prisma/client';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  EstimateLine,
+  Order,
+  OrderStatus as PrismaOrderStatus,
+  Prisma,
+  TaskStatus,
+} from '@prisma/client';
 
 import { EstimatesService } from '../estimates/estimates.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -14,6 +20,7 @@ export interface OrderEntity {
   status: OrderStatus;
   totalHT: number;
   totalTTC: number;
+  hasInvoice: boolean;
   archivedAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -23,6 +30,7 @@ export interface OrderLineTaskEntity {
   id: string;
   status: string;
   timeSpentMinutes?: number | null;
+  comment?: string | null;
   assignee: {
     id: string;
     firstName: string;
@@ -63,12 +71,16 @@ export class OrdersService {
     const orders = await this.prisma.order.findMany({
       where: includeArchived ? undefined : { archivedAt: null },
       orderBy: { createdAt: 'desc' },
+      include: { invoices: { select: { id: true } } },
     });
     return orders.map((order) => this.toEntity(order));
   }
 
   async get(id: string): Promise<OrderEntity> {
-    const order = await this.prisma.order.findUnique({ where: { id } });
+    const order = await this.prisma.order.findUnique({
+      where: { id },
+      include: { invoices: { select: { id: true } } },
+    });
     if (!order) {
       throw new NotFoundException(`Commande ${id} introuvable`);
     }
@@ -92,6 +104,7 @@ export class OrdersService {
         totalHT: estimate.totalHT,
         totalTTC: estimate.totalTTC,
       },
+      include: { invoices: { select: { id: true } } },
     });
     return this.toEntity(order);
   }
@@ -106,6 +119,7 @@ export class OrdersService {
     const order = await this.prisma.order.update({
       where: { id },
       data,
+      include: { invoices: { select: { id: true } } },
     });
     return this.toEntity(order);
   }
@@ -116,6 +130,7 @@ export class OrdersService {
       include: {
         estimate: { include: { lines: true } },
         tasks: { include: { assignee: true } },
+        invoices: { select: { id: true } },
       },
     });
     if (!order) {
@@ -128,7 +143,8 @@ export class OrdersService {
         .map((task) => [task.sourceLineId as string, task]),
     );
 
-    const lines = order.estimate.lines.map((line) => {
+    const orderedLines = this.orderLines(order.estimate.lines);
+    const lines = orderedLines.map((line) => {
       const task = tasksByLineId.get(line.id);
       return {
         id: line.id,
@@ -143,6 +159,7 @@ export class OrdersService {
               id: task.id,
               status: task.status,
               timeSpentMinutes: task.timeSpentMinutes ?? null,
+              comment: task.comment ?? null,
               assignee: {
                 id: task.assignee.id,
                 firstName: task.assignee.firstName,
@@ -172,6 +189,16 @@ export class OrdersService {
     });
     if (!order) {
       throw new NotFoundException(`Commande ${orderId} introuvable`);
+    }
+    if (order.archivedAt) {
+      throw new BadRequestException('Commande archivee. Attribution impossible.');
+    }
+    const existingInvoice = await this.prisma.invoice.findFirst({
+      where: { orderId: order.id },
+      select: { id: true },
+    });
+    if (existingInvoice) {
+      throw new BadRequestException('Commande facturee. Attribution impossible.');
     }
 
     const line = order.estimate.lines.find((item) => item.id === lineId);
@@ -221,7 +248,8 @@ export class OrdersService {
     return { taskId: created.id, assigneeId: created.assigneeId };
   }
 
-  private toEntity(order: Order): OrderEntity {
+  private toEntity(order: Order & { invoices?: { id: string }[] }): OrderEntity {
+    const hasInvoice = Boolean(order.invoices?.length);
     return {
       id: order.id,
       estimateId: order.estimateId,
@@ -229,9 +257,29 @@ export class OrdersService {
       status: order.status as OrderStatus,
       totalHT: order.totalHT.toNumber(),
       totalTTC: order.totalTTC.toNumber(),
+      hasInvoice,
       archivedAt: order.archivedAt?.toISOString(),
       createdAt: order.createdAt.toISOString(),
       updatedAt: order.updatedAt.toISOString(),
     };
+  }
+
+  private orderLines(lines: EstimateLine[]): EstimateLine[] {
+    if (!lines.length) {
+      return lines;
+    }
+    const hasPosition = lines.some((line) => line.position && line.position > 0);
+    if (!hasPosition) {
+      return lines;
+    }
+    return [...lines]
+      .map((line, index) => ({ line, index }))
+      .sort((a, b) => {
+        if (a.line.position === b.line.position) {
+          return a.index - b.index;
+        }
+        return (a.line.position ?? 0) - (b.line.position ?? 0);
+      })
+      .map((item) => item.line);
   }
 }

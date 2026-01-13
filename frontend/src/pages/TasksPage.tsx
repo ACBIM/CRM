@@ -10,6 +10,7 @@ import { useAuth } from '@/modules/auth/AuthProvider';
 type TaskFormState = {
   title: string;
   description: string;
+  comment: string;
   assigneeId: string;
   dueDate: string;
   status: string;
@@ -25,6 +26,7 @@ const STATUS_OPTIONS = [
 const emptyForm: TaskFormState = {
   title: '',
   description: '',
+  comment: '',
   assigneeId: '',
   dueDate: '',
   status: 'TODO',
@@ -106,6 +108,7 @@ export function TasksPage() {
       ApiClient.createTask({
         title: payload.title,
         description: payload.description.trim() || undefined,
+        comment: payload.comment.trim() || undefined,
         assigneeId: payload.assigneeId,
         dueDate: payload.dueDate || undefined,
         status: payload.status,
@@ -119,6 +122,7 @@ export function TasksPage() {
       ApiClient.updateTask(payload.id, {
         title: payload.data.title.trim(),
         description: payload.data.description.trim() || null,
+        comment: payload.data.comment.trim() || null,
         assigneeId: payload.data.assigneeId,
         dueDate: payload.data.dueDate ? payload.data.dueDate : null,
         status: payload.data.status,
@@ -206,6 +210,7 @@ export function TasksPage() {
     setEditForm({
       title: task.title,
       description: task.description ?? '',
+      comment: task.comment ?? '',
       assigneeId: task.assignee.id,
       dueDate: formatDateInput(task.dueDate),
       status: task.status,
@@ -346,6 +351,14 @@ export function TasksPage() {
               onChange={(event) => setForm((prev) => ({ ...prev, description: event.target.value }))}
             />
           </label>
+          <label>
+            Commentaire
+            <textarea
+              rows={2}
+              value={form.comment}
+              onChange={(event) => setForm((prev) => ({ ...prev, comment: event.target.value }))}
+            />
+          </label>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             <label>
               Collaborateur
@@ -424,40 +437,36 @@ export function TasksPage() {
               return (
                 <tr key={task.id}>
                   <td style={cellStyle}>
-                    {isEditing ? (
-                      <div style={{ display: 'grid', gap: 6 }}>
-                        {canEdit ? (
-                          <>
-                            <input
-                              value={editForm.title}
-                              onChange={(event) => setEditForm((prev) => ({ ...prev, title: event.target.value }))}
-                            />
-                            <input
-                              value={editForm.description}
-                              onChange={(event) =>
-                                setEditForm((prev) => ({ ...prev, description: event.target.value }))
-                              }
-                            />
-                          </>
-                        ) : (
-                          <>
-                            <strong>{task.title}</strong>
-                            {task.description ? (
-                              <p style={{ margin: '4px 0 0', color: '#475569', fontSize: 12 }}>
-                                {task.description}
-                              </p>
-                            ) : null}
-                          </>
-                        )}
-                      </div>
-                    ) : (
-                      <>
-                        <strong>{task.title}</strong>
-                        {task.description ? (
-                          <p style={{ margin: '4px 0 0', color: '#475569', fontSize: 12 }}>{task.description}</p>
-                        ) : null}
-                      </>
-                    )}
+                  {isEditing ? (
+                    <div style={{ display: 'grid', gap: 6 }}>
+                      <strong>{task.title}</strong>
+                      {task.description ? (
+                        <p style={{ margin: '4px 0 0', color: '#475569', fontSize: 12 }}>
+                          {task.description}
+                        </p>
+                      ) : null}
+                      {canEditTask ? (
+                        <textarea
+                          rows={2}
+                          value={editForm.comment}
+                          onChange={(event) => setEditForm((prev) => ({ ...prev, comment: event.target.value }))}
+                          placeholder="Commentaire"
+                        />
+                      ) : null}
+                    </div>
+                  ) : (
+                    <>
+                      <strong>{task.title}</strong>
+                      {task.description ? (
+                        <p style={{ margin: '4px 0 0', color: '#475569', fontSize: 12 }}>{task.description}</p>
+                      ) : null}
+                      {task.comment ? (
+                        <p style={{ margin: '4px 0 0', color: '#64748b', fontSize: 12 }}>
+                          Commentaire: {task.comment}
+                        </p>
+                      ) : null}
+                    </>
+                  )}
                   </td>
                   <td style={cellStyle}>{typeLabel}</td>
                   <td style={cellStyle}>

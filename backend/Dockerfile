@@ -14,7 +14,8 @@ RUN pnpm build
 
 FROM node:20-alpine AS runtime
 WORKDIR /app
-RUN apk add --no-cache openssl
+RUN apk add --no-cache openssl chromium nss freetype harfbuzz ttf-freefont fontconfig
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/prisma ./prisma
 COPY package.json ./package.json
