@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { UserRole } from '@prisma/client';
 
@@ -37,5 +37,10 @@ export class EstimatesController {
   @Put(':id')
   async update(@Param('id') id: string, @Body() payload: UpdateEstimateDto): Promise<EstimateEntity> {
     return this.service.update(id, payload);
+  }
+
+  @Delete(':id')
+  async remove(@Param('id') id: string): Promise<EstimateEntity> {
+    return this.service.remove(id);
   }
 }

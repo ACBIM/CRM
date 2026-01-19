@@ -78,6 +78,7 @@ const formatStatus = (value: string) => {
     DELIVERED: 'Livree',
     CLOSED: 'Cloturee',
     SENT: 'Envoye',
+    FOLLOW_UP: 'A relancer',
     ACCEPTED: 'Accepte',
     REJECTED: 'Refuse',
     ARCHIVED: 'Archive',
@@ -341,7 +342,7 @@ export function OrganizationDetailPage() {
       <section>
         <h2>Fiche organisation</h2>
         <p>Organisation introuvable.</p>
-        <button type="button" onClick={() => navigate('/organizations')}>
+        <button type="button" onClick={() => navigate('/organizations')} style={ctaButtonStyle}>
           Retour a la liste
         </button>
       </section>
@@ -367,7 +368,7 @@ export function OrganizationDetailPage() {
           >
             Creer devis
           </button>
-          <button type="button" onClick={() => navigate('/organizations')}>
+          <button type="button" onClick={() => navigate('/organizations')} style={ctaButtonStyle}>
             Retour a la liste
           </button>
         </div>

@@ -1,12 +1,14 @@
 ﻿import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEnum,
   IsNumber,
   IsOptional,
   IsPositive,
   IsString,
+  Max,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -23,6 +25,10 @@ export class EstimateLineDto {
   @IsString()
   label!: string;
 
+  @IsOptional()
+  @IsString()
+  description?: string;
+
   @IsEnum(MeasurementUnit)
   unit!: MeasurementUnit;
 
@@ -33,6 +39,27 @@ export class EstimateLineDto {
   @IsNumber()
   @IsPositive()
   quantity!: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  extraFee?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  hidePrice?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  styleBold?: boolean;
+
+  @IsOptional()
+  @IsString()
+  styleColor?: string;
+
+  @IsOptional()
+  @IsString()
+  internalNote?: string;
 }
 
 export class CreateEstimateDto {
@@ -51,12 +78,27 @@ export class CreateEstimateDto {
   currency?: string;
 
   @IsOptional()
+  @IsDateString()
+  issueDate?: string;
+
+  @IsOptional()
   @IsEnum(EstimateStatus)
   status?: EstimateStatus;
 
   @IsOptional()
   @IsString()
   notes?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  subcontractAmount?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  discountPercent?: number;
 
   @IsArray()
   @ValidateNested({ each: true })

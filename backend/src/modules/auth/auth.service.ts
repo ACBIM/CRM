@@ -1,4 +1,11 @@
-import { BadRequestException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma, UserRole } from '@prisma/client';
 import * as argon2 from 'argon2';
@@ -10,9 +17,23 @@ import { SetupDto } from './dto/setup.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { sanitizeUser } from './auth.utils';
 
+const DEFAULT_ADMIN_EMAIL = process.env.DEFAULT_ADMIN_EMAIL ?? 'contact@acbim.fr';
+const DEFAULT_ADMIN_PASSWORD = process.env.DEFAULT_ADMIN_PASSWORD ?? '@cbiM_15000!!!';
+const DEFAULT_ADMIN_FIRST_NAME = process.env.DEFAULT_ADMIN_FIRST_NAME ?? 'Admin';
+const DEFAULT_ADMIN_LAST_NAME = process.env.DEFAULT_ADMIN_LAST_NAME ?? 'ACBIM';
+const ENABLE_DEFAULT_ADMIN =
+  process.env.ENABLE_DEFAULT_ADMIN ??
+  (process.env.NODE_ENV === 'production' ? 'false' : 'true');
+
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(private readonly prisma: PrismaService, private readonly jwtService: JwtService) {}
+
+  async onModuleInit(): Promise<void> {
+    await this.ensureDefaultAdmin();
+  }
 
   async login(payload: LoginDto) {
     const user = await this.validateUser(payload.email, payload.password);
@@ -41,6 +62,34 @@ export class AuthService {
       },
     });
     return sanitizeUser(user);
+  }
+
+  private async ensureDefaultAdmin(): Promise<void> {
+    if (ENABLE_DEFAULT_ADMIN !== 'true') {
+      this.logger.log('Creation du compte admin par defaut desactivee.');
+      return;
+    }
+    const existing = await this.prisma.user.count();
+    if (existing > 0) {
+      return;
+    }
+    try {
+      await this.prisma.user.create({
+        data: {
+          email: DEFAULT_ADMIN_EMAIL,
+          passwordHash: await argon2.hash(DEFAULT_ADMIN_PASSWORD),
+          firstName: DEFAULT_ADMIN_FIRST_NAME,
+          lastName: DEFAULT_ADMIN_LAST_NAME,
+          role: UserRole.ADMIN,
+        },
+      });
+      this.logger.log('Compte admin par defaut cree.');
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        return;
+      }
+      throw error;
+    }
   }
 
   async createUser(payload: CreateUserDto) {

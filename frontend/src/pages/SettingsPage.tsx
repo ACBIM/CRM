@@ -22,6 +22,8 @@ type SettingsFormState = {
   footerDataUrl: string;
   logoWidthMm: string;
   footerHeightMm: string;
+  estimateFollowUpDays: string;
+  invoiceRemindDays: string;
 };
 
 type ArchiveResult = {
@@ -47,6 +49,8 @@ const emptyForm: SettingsFormState = {
   footerDataUrl: '',
   logoWidthMm: '40',
   footerHeightMm: '25',
+  estimateFollowUpDays: '15',
+  invoiceRemindDays: '30',
 };
 
 const exportTypes = [
@@ -73,6 +77,9 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const [formState, setFormState] = useState<SettingsFormState>(emptyForm);
   const [formMessage, setFormMessage] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [chargesDate, setChargesDate] = useState('');
+  const [chargesAmount, setChargesAmount] = useState('');
   const [archiveYear, setArchiveYear] = useState<number>(() => new Date().getFullYear() - 1);
   const [archiveResult, setArchiveResult] = useState<ArchiveResult | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
@@ -120,8 +127,21 @@ export function SettingsPage() {
       footerDataUrl: settings.footerDataUrl ?? '',
       logoWidthMm: settings.logoWidthMm ? String(settings.logoWidthMm) : '40',
       footerHeightMm: settings.footerHeightMm ? String(settings.footerHeightMm) : '25',
+      estimateFollowUpDays: settings.estimateFollowUpDays
+        ? String(settings.estimateFollowUpDays)
+        : '15',
+      invoiceRemindDays: settings.invoiceRemindDays
+        ? String(settings.invoiceRemindDays)
+        : '30',
     });
+    setChargesDate(settings.chargesDate ? settings.chargesDate.slice(0, 10) : '');
+    setChargesAmount(
+      settings.chargesAmount === null || settings.chargesAmount === undefined
+        ? ''
+        : String(settings.chargesAmount),
+    );
     setFormMessage(null);
+    setFormError(null);
     setLogoRemoved(false);
     setFooterRemoved(false);
   }, [settings]);
@@ -138,6 +158,7 @@ export function SettingsPage() {
       queryClient.invalidateQueries({ queryKey: ['settings'] });
       queryClient.invalidateQueries({ queryKey: ['settings-public'] });
       setFormMessage('Parametres sauvegardes.');
+      setFormError(null);
     },
   });
 
@@ -155,6 +176,14 @@ export function SettingsPage() {
       reader.onerror = () => reject(new Error('Lecture impossible'));
       reader.readAsDataURL(file);
     });
+
+  const formatShortDate = (value: string) => {
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) {
+      return value;
+    }
+    return parsed.toLocaleDateString('fr-FR');
+  };
 
   const handleLogoChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -206,11 +235,24 @@ export function SettingsPage() {
 
   const handleSave = async () => {
     setFormMessage(null);
+    setFormError(null);
     const logoWidthValue = Number(formState.logoWidthMm);
     const footerHeightValue = Number(formState.footerHeightMm);
+    const followUpValue = Number(formState.estimateFollowUpDays);
+    const invoiceRemindValue = Number(formState.invoiceRemindDays);
     const logoWidthMm = Number.isFinite(logoWidthValue) && logoWidthValue > 0 ? Math.round(logoWidthValue) : undefined;
     const footerHeightMm =
       Number.isFinite(footerHeightValue) && footerHeightValue > 0 ? Math.round(footerHeightValue) : undefined;
+    const estimateFollowUpDays =
+      Number.isFinite(followUpValue) && followUpValue >= 1 ? Math.round(followUpValue) : undefined;
+    const invoiceRemindDays =
+      Number.isFinite(invoiceRemindValue) && invoiceRemindValue >= 1
+        ? Math.round(invoiceRemindValue)
+        : undefined;
+    if (!estimateFollowUpDays || !invoiceRemindDays) {
+      setFormError('Delais de relance invalides.');
+      return;
+    }
     await updateSettings.mutateAsync({
       legalName: formState.legalName.trim() || undefined,
       addressLine1: formState.addressLine1.trim() || undefined,
@@ -227,7 +269,24 @@ export function SettingsPage() {
       footerDataUrl: footerRemoved ? null : formState.footerDataUrl || undefined,
       logoWidthMm,
       footerHeightMm,
+      estimateFollowUpDays,
+      invoiceRemindDays,
     });
+  };
+
+  const handleSaveCharges = async () => {
+    setFormMessage(null);
+    setFormError(null);
+    const amountValue = Number(chargesAmount);
+    if (!chargesDate || !Number.isFinite(amountValue) || amountValue < 0) {
+      setFormError('Date ou montant de charges invalide.');
+      return;
+    }
+    await updateSettings.mutateAsync({
+      chargesDate: new Date(chargesDate).toISOString(),
+      chargesAmount: Math.round(amountValue * 100) / 100,
+    });
+    setFormMessage('Charges sauvegardees.');
   };
 
   const handleArchive = async () => {
@@ -458,6 +517,33 @@ export function SettingsPage() {
                 onChange={(event) => setFormState((prev) => ({ ...prev, legalNotice: event.target.value }))}
               />
             </label>
+            <label>
+              Delai relance devis (jours)
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={formState.estimateFollowUpDays}
+                onChange={(event) =>
+                  setFormState((prev) => ({ ...prev, estimateFollowUpDays: event.target.value }))
+                }
+              />
+            </label>
+            <label>
+              Delai relance factures (jours)
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={formState.invoiceRemindDays}
+                onChange={(event) =>
+                  setFormState((prev) => ({ ...prev, invoiceRemindDays: event.target.value }))
+                }
+              />
+            </label>
+            <p style={hintStyle}>
+              Applique apres passage en statut "Envoye".
+            </p>
             <div style={dividerStyle} />
             <h4>Logo & pied de page</h4>
             <p style={hintStyle}>
@@ -538,8 +624,50 @@ export function SettingsPage() {
             <button type="button" onClick={handleSave} disabled={updateSettings.isPending}>
               {updateSettings.isPending ? 'Enregistrement...' : 'Enregistrer'}
             </button>
+            {formError ? <span style={{ color: '#b91c1c' }}>{formError}</span> : null}
             {formMessage ? <span style={{ color: '#15803d' }}>{formMessage}</span> : null}
           </div>
+        </div>
+
+        <div style={cardStyle}>
+          <h3>Charges comptables (HT)</h3>
+          <p style={{ marginTop: 0 }}>
+            Saisissez le cumul des charges de l&apos;annee en cours. La dashboard utilisera cette valeur.
+          </p>
+          <div style={rowGridStyle}>
+            <label>
+              Date
+              <input
+                type="date"
+                value={chargesDate}
+                onChange={(event) => setChargesDate(event.target.value)}
+              />
+            </label>
+            <label>
+              Montant HT (EUR)
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={chargesAmount}
+                onChange={(event) => setChargesAmount(event.target.value)}
+              />
+            </label>
+          </div>
+          <div style={buttonRowStyle}>
+            <button type="button" onClick={handleSaveCharges} disabled={updateSettings.isPending}>
+              {updateSettings.isPending ? 'Enregistrement...' : 'Valider'}
+            </button>
+            {formError ? <span style={{ color: '#b91c1c' }}>{formError}</span> : null}
+            {formMessage ? <span style={{ color: '#15803d' }}>{formMessage}</span> : null}
+          </div>
+          {chargesDate && chargesAmount ? (
+            <p style={hintStyle}>
+              Derniere saisie : {formatShortDate(chargesDate)} - {chargesAmount} EUR HT
+            </p>
+          ) : (
+            <p style={hintStyle}>Aucune charge saisie pour l&apos;instant.</p>
+          )}
         </div>
 
         <div style={cardStyle}>

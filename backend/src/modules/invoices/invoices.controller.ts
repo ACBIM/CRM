@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
-import type { Request } from 'express';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { UserRole } from '@prisma/client';
 
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
@@ -31,6 +31,14 @@ export class InvoicesController {
     return this.service.get(id);
   }
 
+  @Get(':id/pdf')
+  async pdf(@Param('id') id: string, @Res() res: Response): Promise<void> {
+    const result = await this.service.getPdf(id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+    res.status(200).send(result.buffer);
+  }
+
   @Post()
   async create(@Body() payload: CreateInvoiceDto): Promise<InvoiceEntity> {
     return this.service.create(payload);
@@ -39,6 +47,11 @@ export class InvoicesController {
   @Put(':id')
   async update(@Param('id') id: string, @Body() payload: UpdateInvoiceDto): Promise<InvoiceEntity> {
     return this.service.update(id, payload);
+  }
+
+  @Delete(':id')
+  async remove(@Param('id') id: string): Promise<InvoiceEntity> {
+    return this.service.remove(id);
   }
 
   @Roles(UserRole.ADMIN)

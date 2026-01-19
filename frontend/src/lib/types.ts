@@ -43,28 +43,47 @@ export interface Contact {
 export interface CatalogItem {
   id: string;
   label: string;
+  categoryId?: string;
   description?: string;
-  unit: 'FORFAIT' | 'M2' | 'HECTARE';
+  unit: 'FORFAIT' | 'M2' | 'HECTARE' | 'DAY';
   unitPrice: number;
+  hidePrice?: boolean;
+}
+
+export interface CatalogCategory {
+  id: string;
+  name: string;
 }
 
 export interface EstimateLine {
   id: string;
   catalogItemId?: string;
   label: string;
+  description?: string;
   unit: CatalogItem['unit'];
   unitPrice: number;
   quantity: number;
+  extraFee?: number;
   total: number;
+  hidePrice?: boolean;
+  styleBold?: boolean;
+  styleColor?: string;
+  internalNote?: string | null;
 }
 
 export interface EstimateSnapshotLine {
   catalogItemId?: string;
   label: string;
+  description?: string;
   unit: CatalogItem['unit'];
   unitPrice: number;
   quantity: number;
+  extraFee?: number;
   total?: number;
+  hidePrice?: boolean;
+  styleBold?: boolean;
+  styleColor?: string;
+  internalNote?: string | null;
 }
 
 export interface EstimateSnapshotTotals {
@@ -90,8 +109,11 @@ export interface Estimate {
   title: string;
   organizationId: string;
   status: string;
+  issueDate?: string | null;
+  discountPercent?: number;
   totalHT: number;
   totalTTC: number;
+  subcontractAmount: number;
   version: number;
   notes?: string | null;
   lines: EstimateLine[];
@@ -100,16 +122,47 @@ export interface Estimate {
   createdAt: string;
 }
 
+export type BillingMode = 'STANDARD' | 'SITUATION';
+export type InvoiceKind = 'STANDARD' | 'SITUATION' | 'SOLDE';
+
+export interface InvoiceSituationLine {
+  lineId: string;
+  label: string;
+  totalHT: number;
+  targetPercent: number;
+  deltaPercent: number;
+  deltaAmount: number;
+}
+
+export interface InvoiceSituationPayload {
+  mode: 'LINES' | 'GLOBAL';
+  percent?: number;
+  lines: InvoiceSituationLine[];
+}
+
 export interface Order {
   id: string;
   reference: string;
   estimateId: string;
   status: string;
+  billingMode: BillingMode;
   totalHT: number;
   totalTTC: number;
+  subcontractAmount: number;
   hasInvoice: boolean;
+  hasFinalInvoice: boolean;
+  situationCount: number;
   archivedAt?: string | null;
   createdAt: string;
+}
+
+export interface OrderInvoice {
+  id: string;
+  reference: string;
+  kind: InvoiceKind;
+  situationIndex?: number | null;
+  status: string;
+  situationPayload?: InvoiceSituationPayload | null;
 }
 
 export interface OrderLineTask {
@@ -128,23 +181,31 @@ export interface OrderLine {
   unitPrice: number;
   total: number;
   catalogItemId?: string;
+  hidePrice?: boolean;
   task?: OrderLineTask | null;
 }
 
 export interface OrderDetail extends Order {
   lines: OrderLine[];
+  invoices: OrderInvoice[];
 }
 
 export interface Invoice {
   id: string;
   reference: string;
   orderId: string;
+  kind: InvoiceKind;
+  situationIndex?: number | null;
+  situationPayload?: InvoiceSituationPayload | null;
   status: string;
   statusLocked: boolean;
   statusLockedAt?: string | null;
   statusLockedById?: string | null;
   amountHT: number;
   amountTTC: number;
+  issueDate?: string | null;
+  dueDate?: string | null;
+  comment?: string | null;
   archivedAt?: string | null;
   createdAt: string;
 }
@@ -167,6 +228,9 @@ export interface InvoiceLine {
   unit: CatalogItem['unit'];
   unitPrice: number;
   total: number;
+  hidePrice?: boolean;
+  billedAmount?: number;
+  billedPercent?: number;
   task?: InvoiceLineTask | null;
 }
 
@@ -193,6 +257,10 @@ export interface CompanySettings {
   footerDataUrl?: string | null;
   logoWidthMm?: number | null;
   footerHeightMm?: number | null;
+  estimateFollowUpDays?: number | null;
+  invoiceRemindDays?: number | null;
+  chargesDate?: string;
+  chargesAmount?: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -237,6 +305,14 @@ export interface OrganizationSummary {
     orders: OrganizationHistoryItem[];
     invoices: OrganizationInvoiceHistoryItem[];
   };
+}
+
+export interface AnnualStats {
+  year: number;
+  totalHT: number;
+  monthlyTotals: number[];
+  activityTotals: Record<string, number>;
+  source: 'snapshot' | 'live';
 }
 
 export type ImportAction = 'create' | 'update' | 'skip' | 'error';

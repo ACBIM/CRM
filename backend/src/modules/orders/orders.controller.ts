@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 
 import { AssignOrderLineDto } from './dto/assign-order-line.dto';
@@ -34,6 +34,11 @@ export class OrdersController {
   @Put(':id')
   async update(@Param('id') id: string, @Body() payload: UpdateOrderDto): Promise<OrderEntity> {
     return this.service.update(id, payload);
+  }
+
+  @Delete(':id')
+  async remove(@Param('id') id: string): Promise<OrderEntity> {
+    return this.service.remove(id);
   }
 
   @Roles(UserRole.ADMIN)

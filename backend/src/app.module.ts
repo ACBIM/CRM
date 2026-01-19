@@ -18,6 +18,7 @@ import { InvoicesModule } from './modules/invoices/invoices.module';
 import { TemplatesModule } from './modules/templates/templates.module';
 import { TasksModule } from './modules/tasks/tasks.module';
 import { SettingsModule } from './modules/settings/settings.module';
+import { StatsModule } from './modules/stats/stats.module';
 
 @Module({
   imports: [
@@ -39,6 +40,7 @@ import { SettingsModule } from './modules/settings/settings.module';
     TemplatesModule,
     TasksModule,
     SettingsModule,
+    StatsModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

@@ -14,26 +14,48 @@ type LineInput = {
   kind: LineKind;
   catalogItemId: string;
   label: string;
+  description: string;
   unit: CatalogItem['unit'];
   unitPrice: string;
   quantity: string;
+  extraFee: string;
+  internalNote: string;
+  hidePrice: boolean;
+  styleBold: boolean;
+  styleColor: string;
 };
 
 type NormalizedLine = {
   catalogItemId?: string;
   label: string;
+  description?: string;
   unit: CatalogItem['unit'];
   unitPrice: number;
   quantity: number;
+  extraFee?: number;
+  hidePrice?: boolean;
+  styleBold?: boolean;
+  styleColor?: string;
+  internalNote?: string;
 };
 
 const UNIT_OPTIONS = [
   { value: 'FORFAIT', label: 'Forfait' },
   { value: 'M2', label: 'M2' },
   { value: 'HECTARE', label: 'Hectare' },
+  { value: 'DAY', label: 'Jour' },
 ] as const;
 
 const TVA_RATE = 0.2;
+const FREE_LINE_COLOR_OPTIONS = [
+  { value: '', label: 'Defaut' },
+  { value: '#0f172a', label: 'Noir' },
+  { value: '#0ea5e9', label: 'Bleu' },
+  { value: '#64748b', label: 'Gris' },
+  { value: '#f97316', label: 'Orange' },
+  { value: '#ef4444', label: 'Rouge' },
+  { value: '#22c55e', label: 'Vert' },
+] as const;
 
 const createLineId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
@@ -42,9 +64,15 @@ const createCatalogLine = (catalogItemId?: string): LineInput => ({
   kind: 'catalog',
   catalogItemId: catalogItemId ?? '',
   label: '',
+  description: '',
   unit: 'FORFAIT',
   unitPrice: '',
   quantity: '1',
+  extraFee: '',
+  internalNote: '',
+  hidePrice: false,
+  styleBold: true,
+  styleColor: '',
 });
 
 const createFreeLine = (): LineInput => ({
@@ -52,16 +80,26 @@ const createFreeLine = (): LineInput => ({
   kind: 'free',
   catalogItemId: '',
   label: '',
+  description: '',
   unit: 'FORFAIT',
   unitPrice: '',
   quantity: '1',
+  extraFee: '',
+  internalNote: '',
+  hidePrice: false,
+  styleBold: true,
+  styleColor: '',
 });
 
 const isBlankFreeLine = (line: LineInput) =>
   line.kind === 'free' &&
   !line.catalogItemId &&
   !line.label.trim() &&
+  !line.description.trim() &&
   !line.unitPrice.trim() &&
+  !line.extraFee.trim() &&
+  !line.internalNote.trim() &&
+  !line.hidePrice &&
   line.quantity.trim() === '1';
 
 const parseNumber = (value: string) => {
@@ -71,6 +109,13 @@ const parseNumber = (value: string) => {
   const normalized = value.replace(',', '.');
   const result = Number(normalized);
   return Number.isFinite(result) ? result : null;
+};
+
+const formatDateInput = (value?: string | null) => {
+  if (!value) {
+    return '';
+  }
+  return value.slice(0, 10);
 };
 
 const getErrorMessage = (error: unknown, fallback: string) => {
@@ -131,9 +176,11 @@ export function EstimateEditorPage() {
   const [showValidation, setShowValidation] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
-  const [status, setStatus] = useState('DRAFT');
   const [note, setNote] = useState('');
   const [subject, setSubject] = useState('');
+  const [issueDate, setIssueDate] = useState('');
+  const [subcontractAmount, setSubcontractAmount] = useState('');
+  const [discountPercent, setDiscountPercent] = useState('');
 
   const estimate = editingId ? estimates.find((item) => item.id === editingId) : undefined;
   const isLocked = Boolean(editingId && orders.some((order) => order.estimateId === editingId));
@@ -176,16 +223,28 @@ export function EstimateEditorPage() {
         kind,
         catalogItemId: shouldKeepCatalog ? line.catalogItemId ?? '' : '',
         label: line.label,
+        description: line.description ?? '',
         unit: line.unit,
         unitPrice: line.unitPrice.toString(),
         quantity: line.quantity.toString(),
+        extraFee: line.extraFee?.toString() ?? '',
+        internalNote: line.internalNote ?? '',
+        hidePrice: Boolean(line.hidePrice),
+        styleBold: line.styleBold ?? true,
+        styleColor: line.styleColor ?? '',
       };
     });
     setLines(editLines.length > 0 ? editLines : [createFreeLine()]);
     setInitializedId(estimate.id);
-    setStatus(estimate.status);
     setNote(estimate.notes ?? '');
     setSubject(estimate.title ?? '');
+    setIssueDate(formatDateInput(estimate.issueDate));
+    setSubcontractAmount(
+      estimate.subcontractAmount !== undefined ? estimate.subcontractAmount.toString() : '',
+    );
+    setDiscountPercent(
+      estimate.discountPercent !== undefined ? estimate.discountPercent.toString() : '',
+    );
     setShowValidation(false);
   }, [isEditing, estimate, catalogMap, catalog.length, initializedId]);
 
@@ -210,9 +269,11 @@ export function EstimateEditorPage() {
 
   useEffect(() => {
     if (!isEditing) {
-      setStatus('DRAFT');
       setNote('');
       setSubject('');
+      setIssueDate('');
+      setSubcontractAmount('');
+      setDiscountPercent('');
     }
   }, [isEditing]);
 
@@ -229,6 +290,9 @@ export function EstimateEditorPage() {
         return;
       }
 
+      const extraFeeRaw = line.extraFee ?? '';
+      const internalNote = line.internalNote.trim() || undefined;
+
       if (line.kind === 'catalog') {
         const item = catalogMap.get(line.catalogItemId);
         if (!item) {
@@ -236,46 +300,115 @@ export function EstimateEditorPage() {
           lineTotals[line.id] = null;
           return;
         }
-        const total = item.unitPrice * quantity;
-        lineTotals[line.id] = total;
+        const hidePrice = Boolean(item.hidePrice);
+        const extraFeeParsed = hidePrice ? 0 : extraFeeRaw.trim() ? parseNumber(extraFeeRaw) : 0;
+        if (!hidePrice && extraFeeRaw.trim() && (extraFeeParsed === null || extraFeeParsed < 0)) {
+          invalidLineIds.add(line.id);
+          lineTotals[line.id] = null;
+          return;
+        }
+        const extraFee = extraFeeParsed ?? 0;
+        const total = hidePrice ? 0 : item.unitPrice * quantity + extraFee;
+        lineTotals[line.id] = hidePrice ? null : total;
         normalizedLines.push({
           catalogItemId: item.id,
           label: item.label,
+          description: item.description ?? undefined,
           unit: item.unit,
-          unitPrice: item.unitPrice,
+          unitPrice: hidePrice ? 0 : item.unitPrice,
           quantity,
+          extraFee,
+          hidePrice,
+          internalNote,
         });
         return;
       }
 
       const label = line.label.trim();
-      const unitPrice = parseNumber(line.unitPrice);
-      if (!label || unitPrice === null || unitPrice < 0) {
+      const description = line.description.trim();
+      const hidePrice = line.hidePrice;
+      if (!label) {
         invalidLineIds.add(line.id);
         lineTotals[line.id] = null;
         return;
       }
-      const total = unitPrice * quantity;
+      if (hidePrice) {
+        lineTotals[line.id] = null;
+        normalizedLines.push({
+          label,
+          description: description || undefined,
+          unit: line.unit,
+          unitPrice: 0,
+          quantity,
+          extraFee: 0,
+          hidePrice,
+          styleBold: line.styleBold,
+          styleColor: line.styleColor || undefined,
+          internalNote,
+        });
+        return;
+      }
+
+      const unitPriceValue = parseNumber(line.unitPrice);
+      if (unitPriceValue === null || unitPriceValue < 0) {
+        invalidLineIds.add(line.id);
+        lineTotals[line.id] = null;
+        return;
+      }
+
+      const extraFeeParsed = extraFeeRaw.trim() ? parseNumber(extraFeeRaw) : 0;
+      if (extraFeeRaw.trim() && (extraFeeParsed === null || extraFeeParsed < 0)) {
+        invalidLineIds.add(line.id);
+        lineTotals[line.id] = null;
+        return;
+      }
+      const extraFee = extraFeeParsed ?? 0;
+      const total = unitPriceValue * quantity + extraFee;
       lineTotals[line.id] = total;
       normalizedLines.push({
         label,
+        description: description || undefined,
         unit: line.unit,
-        unitPrice,
+        unitPrice: unitPriceValue,
         quantity,
+        extraFee,
+        hidePrice,
+        styleBold: line.styleBold,
+        styleColor: line.styleColor || undefined,
+        internalNote,
       });
     });
 
-    const totalHT = normalizedLines.reduce((acc, line) => acc + line.unitPrice * line.quantity, 0);
-    const totalTTC = Math.round(totalHT * (1 + TVA_RATE) * 100) / 100;
+    const totalHTBeforeDiscount = normalizedLines.reduce((acc, line) => {
+      if (line.hidePrice) {
+        return acc;
+      }
+      return acc + line.unitPrice * line.quantity + (line.extraFee ?? 0);
+    }, 0);
+    const discountValue = discountPercent.trim() ? parseNumber(discountPercent) : 0;
+    const discountValid =
+      discountValue !== null &&
+      Number.isFinite(discountValue) &&
+      discountValue >= 0 &&
+      discountValue <= 100;
+    const appliedDiscount = discountValid ? discountValue ?? 0 : 0;
+    const discountAmount = Math.round(totalHTBeforeDiscount * (appliedDiscount / 100) * 100) / 100;
+    const totalHTAfterDiscount =
+      Math.round((totalHTBeforeDiscount - discountAmount) * 100) / 100;
+    const totalTTC = Math.round(totalHTAfterDiscount * (1 + TVA_RATE) * 100) / 100;
 
     return {
       invalidLineIds,
       normalizedLines,
       lineTotals,
-      totalHT,
+      totalHTBeforeDiscount,
+      totalHTAfterDiscount,
+      discountPercent: appliedDiscount,
+      discountValid,
+      discountAmount,
       totalTTC,
     };
-  }, [lines, catalogMap]);
+  }, [lines, catalogMap, discountPercent]);
 
   const handleDownloadPdf = async () => {
     if (!estimate) {
@@ -345,6 +478,22 @@ export function EstimateEditorPage() {
       return;
     }
 
+    const subcontractValue = subcontractAmount.trim() ? parseNumber(subcontractAmount) : 0;
+    if (subcontractValue === null || subcontractValue < 0) {
+      setErrorMessage('Le montant de sous-traitance est invalide.');
+      return;
+    }
+    const discountValue = discountPercent.trim() ? parseNumber(discountPercent) : 0;
+    if (
+      discountValue === null ||
+      discountValue < 0 ||
+      discountValue > 100
+    ) {
+      setErrorMessage('Le pourcentage de remise est invalide.');
+      return;
+    }
+    const issueDateValue = issueDate.trim() ? issueDate : undefined;
+
     const resolvedTitle = subject.trim() || buildTitle(preview.normalizedLines);
     setIsSubmitting(true);
     try {
@@ -353,18 +502,22 @@ export function EstimateEditorPage() {
           id: editingId,
           data: {
             title: resolvedTitle,
-            status,
             notes: note,
             lines: preview.normalizedLines,
+            subcontractAmount: subcontractValue,
+            issueDate: issueDateValue,
+            discountPercent: discountValue ?? 0,
           },
         });
       } else {
         await createEstimate({
           organizationId,
           title: resolvedTitle,
-          status,
           notes: note,
           lines: preview.normalizedLines,
+          subcontractAmount: subcontractValue,
+          issueDate: issueDateValue,
+          discountPercent: discountValue ?? 0,
         });
       }
       navigate('/estimates');
@@ -387,7 +540,7 @@ export function EstimateEditorPage() {
       <section>
         <h2>Edition devis</h2>
         <p>Ce devis a deja ete converti en commande. L'edition est verrouillee.</p>
-        <button type="button" onClick={() => navigate('/estimates')}>
+        <button type="button" onClick={() => navigate('/estimates')} style={ctaButtonStyle}>
           Retour a la liste
         </button>
       </section>
@@ -399,7 +552,7 @@ export function EstimateEditorPage() {
       <section>
         <h2>Edition devis</h2>
         <p>Devis introuvable.</p>
-        <button type="button" onClick={() => navigate('/estimates')}>
+        <button type="button" onClick={() => navigate('/estimates')} style={ctaButtonStyle}>
           Retour a la liste
         </button>
       </section>
@@ -415,11 +568,16 @@ export function EstimateEditorPage() {
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           {isEditing && estimate ? (
-            <button type="button" onClick={handleDownloadPdf} disabled={isDownloading}>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={isDownloading}
+              style={isDownloading ? ctaButtonDisabledStyle : ctaButtonStyle}
+            >
               {isDownloading ? 'Export...' : 'Exporter PDF'}
             </button>
           ) : null}
-          <button type="button" onClick={() => navigate('/estimates')}>
+          <button type="button" onClick={() => navigate('/estimates')} style={ctaButtonStyle}>
             Retour a la liste
           </button>
         </div>
@@ -436,48 +594,61 @@ export function EstimateEditorPage() {
       ) : null}
 
       <form onSubmit={handleSubmit} style={{ display: 'grid', gap: 16 }}>
-        <label style={{ maxWidth: 320 }}>
-          Organisation
-          <select
-            value={organizationId}
-            onChange={(event) => setOrganizationId(event.target.value)}
-            disabled={isEditing}
-          >
-            <option value="">Selectionner</option>
-            {organizations.map((org) => (
-              <option key={org.id} value={org.id}>
-                {org.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label style={{ maxWidth: 520 }}>
-          Objet
-          <input
-            value={subject}
-            onChange={(event) => setSubject(event.target.value)}
-            placeholder="Ex: Proposition scan 3D"
-          />
-        </label>
-        <label style={{ maxWidth: 240 }}>
-          Statut
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="DRAFT">Brouillon</option>
-            <option value="SENT">Envoye</option>
-            <option value="ACCEPTED">Accepte</option>
-            <option value="REJECTED">Refuse</option>
-            <option value="ARCHIVED">Archive</option>
-          </select>
-        </label>
-        <label style={{ maxWidth: 520 }}>
-          Notes
-          <textarea
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            rows={4}
-            placeholder="Notes internes ou conditions particulieres."
-          />
-        </label>
+        <div style={infoCardStyle}>
+          <label style={{ maxWidth: 320 }}>
+            Organisation
+            <select
+              value={organizationId}
+              onChange={(event) => setOrganizationId(event.target.value)}
+              disabled={isEditing}
+            >
+              <option value="">Selectionner</option>
+              {organizations.map((org) => (
+                <option key={org.id} value={org.id}>
+                  {org.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label style={{ maxWidth: 220 }}>
+            Date du devis
+            <input
+              type="date"
+              value={issueDate}
+              onChange={(event) => setIssueDate(event.target.value)}
+            />
+          </label>
+          <label style={{ maxWidth: 520 }}>
+            Objet
+            <input
+              value={subject}
+              onChange={(event) => setSubject(event.target.value)}
+              placeholder="Ex: Proposition scan 3D"
+            />
+          </label>
+          <label style={{ maxWidth: 520 }}>
+            Notes
+            <textarea
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              rows={4}
+              placeholder="Notes internes ou conditions particulieres."
+            />
+          </label>
+        </div>
+        <div style={infoCardStyle}>
+          <label style={{ maxWidth: 240 }}>
+            Sous-traitance (EUR)
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={subcontractAmount}
+              onChange={(event) => setSubcontractAmount(event.target.value)}
+              placeholder="Montant hors total"
+            />
+          </label>
+        </div>
 
         <div style={{ display: 'grid', gap: 12 }}>
           {lines.map((line, index) => {
@@ -523,7 +694,14 @@ export function EstimateEditorPage() {
                       Article catalogue
                       <select
                         value={line.catalogItemId}
-                        onChange={(event) => handleLineChange(line.id, { catalogItemId: event.target.value })}
+                        onChange={(event) => {
+                          const nextId = event.target.value;
+                          const nextItem = catalogMap.get(nextId);
+                          handleLineChange(line.id, {
+                            catalogItemId: nextId,
+                            extraFee: nextItem?.hidePrice ? '' : line.extraFee,
+                          });
+                        }}
                       >
                         <option value="">Selectionner</option>
                         {catalog.map((item) => (
@@ -533,25 +711,51 @@ export function EstimateEditorPage() {
                         ))}
                       </select>
                     </label>
+                    <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                      <label>
+                        Quantite
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          value={line.quantity}
+                          onChange={(event) => handleLineChange(line.id, { quantity: event.target.value })}
+                        />
+                      </label>
+                      <label>
+                        Frais annexes (EUR)
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={line.extraFee}
+                          onChange={(event) => handleLineChange(line.id, { extraFee: event.target.value })}
+                          disabled={catalogItem?.hidePrice}
+                        />
+                      </label>
+                    </div>
                     <label>
-                      Quantite
-                      <input
-                        type="number"
-                        min="0.01"
-                        step="0.01"
-                        value={line.quantity}
-                        onChange={(event) => handleLineChange(line.id, { quantity: event.target.value })}
+                      Commentaire interne (optionnel)
+                      <textarea
+                        rows={2}
+                        value={line.internalNote}
+                        onChange={(event) => handleLineChange(line.id, { internalNote: event.target.value })}
+                        placeholder="Non visible dans le devis client."
                       />
                     </label>
                     <div style={lineMetaStyle}>
                       {catalogItem ? (
                         <>
-                          Unite : {catalogItem.unit} | PU : {catalogItem.unitPrice.toFixed(2)} EUR
+                          Unite : {catalogItem.unit} |{' '}
+                          {catalogItem.hidePrice ? 'Sans prix' : `PU : ${catalogItem.unitPrice.toFixed(2)} EUR`}
                         </>
                       ) : (
                         <>Selectionnez un article catalogue.</>
                       )}
                     </div>
+                    {catalogItem?.description ? (
+                      <div style={lineDescriptionStyle}>{catalogItem.description}</div>
+                    ) : null}
                   </div>
                 ) : (
                   <div style={{ display: 'grid', gap: 8 }}>
@@ -560,6 +764,17 @@ export function EstimateEditorPage() {
                       <input
                         value={line.label}
                         onChange={(event) => handleLineChange(line.id, { label: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Description (client)
+                      <textarea
+                        rows={3}
+                        value={line.description}
+                        onChange={(event) =>
+                          handleLineChange(line.id, { description: event.target.value })
+                        }
+                        placeholder="Visible dans le devis client."
                       />
                     </label>
                     <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
@@ -578,6 +793,41 @@ export function EstimateEditorPage() {
                           ))}
                         </select>
                       </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 22 }}>
+                        <input
+                          type="checkbox"
+                          checked={line.hidePrice}
+                          onChange={(event) =>
+                            handleLineChange(line.id, {
+                              hidePrice: event.target.checked,
+                              unitPrice: event.target.checked ? '' : line.unitPrice,
+                              extraFee: event.target.checked ? '' : line.extraFee,
+                            })
+                          }
+                        />
+                        Sans prix
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 22 }}>
+                        <input
+                          type="checkbox"
+                          checked={line.styleBold}
+                          onChange={(event) => handleLineChange(line.id, { styleBold: event.target.checked })}
+                        />
+                        Gras
+                      </label>
+                      <label>
+                        Couleur
+                        <select
+                          value={line.styleColor}
+                          onChange={(event) => handleLineChange(line.id, { styleColor: event.target.value })}
+                        >
+                          {FREE_LINE_COLOR_OPTIONS.map((option) => (
+                            <option key={option.value || 'default'} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                       <label>
                         PU
                         <input
@@ -586,6 +836,7 @@ export function EstimateEditorPage() {
                           step="0.01"
                           value={line.unitPrice}
                           onChange={(event) => handleLineChange(line.id, { unitPrice: event.target.value })}
+                          disabled={line.hidePrice}
                         />
                       </label>
                       <label>
@@ -598,12 +849,32 @@ export function EstimateEditorPage() {
                           onChange={(event) => handleLineChange(line.id, { quantity: event.target.value })}
                         />
                       </label>
+                      <label>
+                        Frais annexes (EUR)
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={line.extraFee}
+                          onChange={(event) => handleLineChange(line.id, { extraFee: event.target.value })}
+                          disabled={line.hidePrice}
+                        />
+                      </label>
                     </div>
+                    <label>
+                      Commentaire interne (optionnel)
+                      <textarea
+                        rows={2}
+                        value={line.internalNote}
+                        onChange={(event) => handleLineChange(line.id, { internalNote: event.target.value })}
+                        placeholder="Non visible dans le devis client."
+                      />
+                    </label>
                   </div>
                 )}
 
                 <p style={{ margin: 0 }}>
-                  Total ligne : {lineTotal === null ? '-' : `${lineTotal.toFixed(2)} EUR`}
+                  Total ligne : {lineTotal === null ? '' : `${lineTotal.toFixed(2)} EUR`}
                 </p>
                 {isInvalid ? <p style={{ margin: 0, color: '#b91c1c' }}>Ligne incomplete.</p> : null}
               </div>
@@ -612,10 +883,15 @@ export function EstimateEditorPage() {
         </div>
 
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-          <button type="button" onClick={handleAddCatalogLine} disabled={catalog.length === 0}>
+          <button
+            type="button"
+            onClick={handleAddCatalogLine}
+            disabled={catalog.length === 0}
+            style={catalog.length === 0 ? ctaButtonDisabledStyle : ctaButtonStyle}
+          >
             Ajouter ligne catalogue
           </button>
-          <button type="button" onClick={handleAddFreeLine}>
+          <button type="button" onClick={handleAddFreeLine} style={ctaButtonStyle}>
             Ajouter ligne libre
           </button>
           <button
@@ -630,10 +906,40 @@ export function EstimateEditorPage() {
         {catalog.length === 0 ? <p>Aucun article catalogue disponible.</p> : null}
         {errorMessage ? <p style={{ color: '#b91c1c' }}>{errorMessage}</p> : null}
 
+        <div style={infoCardStyle}>
+          <label style={{ maxWidth: 240 }}>
+            Remise (%)
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={discountPercent}
+              onChange={(event) => setDiscountPercent(event.target.value)}
+              placeholder="Ex: 10"
+            />
+          </label>
+        </div>
+
         <div style={previewCardStyle}>
           <h4>Apercu total</h4>
-          <p>Total HT : {preview.totalHT.toFixed(2)} EUR</p>
+          {preview.discountPercent > 0 ? (
+            <>
+              <p>Total HT avant remise : {preview.totalHTBeforeDiscount.toFixed(2)} EUR</p>
+              <p>Remise ({preview.discountPercent.toFixed(2).replace('.', ',')}%) : -{preview.discountAmount.toFixed(2)} EUR</p>
+              <p>Total HT apres remise : {preview.totalHTAfterDiscount.toFixed(2)} EUR</p>
+            </>
+          ) : (
+            <p>Total HT : {preview.totalHTAfterDiscount.toFixed(2)} EUR</p>
+          )}
           <p>Total TTC (TVA 20%) : {preview.totalTTC.toFixed(2)} EUR</p>
+          {(() => {
+            const parsed = subcontractAmount.trim() ? parseNumber(subcontractAmount) : null;
+            if (parsed === null || parsed < 0) {
+              return null;
+            }
+            return <p>Sous-traitance (hors total) : {parsed.toFixed(2)} EUR</p>;
+          })()}
         </div>
       </form>
     </section>
@@ -663,9 +969,25 @@ const lineCardStyle: React.CSSProperties = {
   gap: 8,
 };
 
+const infoCardStyle: React.CSSProperties = {
+  ...lineCardStyle,
+  border: '1px solid #e2e8f0',
+  background: '#fff',
+};
+
 const lineMetaStyle: React.CSSProperties = {
   fontSize: 12,
   color: '#64748b',
+};
+
+const lineDescriptionStyle: React.CSSProperties = {
+  fontSize: 12,
+  color: '#475569',
+  whiteSpace: 'pre-line',
+  border: '1px dashed #e2e8f0',
+  background: '#f8fafc',
+  borderRadius: 8,
+  padding: '6px 8px',
 };
 
 const previewCardStyle: React.CSSProperties = {

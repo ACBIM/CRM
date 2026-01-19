@@ -20,6 +20,11 @@ services:
       - ../backend/.env.example
     environment:
       DATABASE_URL: postgresql://acbim:acbimpw@postgres:5432/acbim_crm
+      ENABLE_DEFAULT_ADMIN: 'true'
+      DEFAULT_ADMIN_EMAIL: 'contact@acbim.fr'
+      DEFAULT_ADMIN_PASSWORD: '@cbiM_15000!!!'
+      DEFAULT_ADMIN_FIRST_NAME: 'Admin'
+      DEFAULT_ADMIN_LAST_NAME: 'ACBIM'
     ports:
       - '4000:4000'
     depends_on:

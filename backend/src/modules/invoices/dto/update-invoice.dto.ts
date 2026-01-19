@@ -1,4 +1,4 @@
-﻿import { IsDateString, IsEnum, IsNumber, IsOptional } from 'class-validator';
+import { IsDateString, IsEnum, IsNumber, IsOptional, IsString } from 'class-validator';
 
 import { InvoiceStatus } from '../invoices.types';
 
@@ -18,4 +18,8 @@ export class UpdateInvoiceDto {
   @IsOptional()
   @IsNumber()
   amountHT?: number;
+
+  @IsOptional()
+  @IsString()
+  comment?: string;
 }

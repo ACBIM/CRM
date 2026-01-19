@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { ApiClient } from '@/lib/api';
+import type { AnnualStats } from '@/lib/types';
 import { useOrganizations } from '@/modules/crm/useOrganizations';
 import { useEstimates } from '@/modules/estimates/useEstimates';
 
@@ -14,27 +15,16 @@ const parseDate = (value: string) => {
 };
 
 const formatCurrency = (value: number) => `${value.toFixed(2)} EUR`;
-
-const getActivityLabel = (label: string) => {
-  const value = label.toLowerCase();
-  if (value.includes('scan')) {
-    return 'Scan 3D';
-  }
-  if (value.includes('maquette')) {
-    return 'Maquette 3D';
-  }
-  if (value.includes('topo')) {
-    return 'Topo';
-  }
-  return 'Autres';
+const formatPercent = (value: number) => `${value.toFixed(0)} %`;
+const formatShortDate = (value: string) => {
+  const date = parseDate(value);
+  return date ? date.toLocaleDateString('fr-FR') : value;
 };
 
-const ACTIVITY_COLORS: Record<string, string> = {
-  'Scan 3D': '#0ea5e9',
-  'Maquette 3D': '#6366f1',
-  Topo: '#f59e0b',
-  Autres: '#94a3b8',
-};
+const FALLBACK_ACTIVITY = 'Autres';
+const ACTIVITY_PALETTE = ['#0ea5e9', '#22c55e', '#f59e0b', '#ef4444', '#14b8a6', '#64748b'];
+const BASE_YEAR_COLOR = '#0ea5e9';
+const COMPARE_PALETTE = ['#22c55e', '#f59e0b', '#ef4444', '#14b8a6', '#64748b'];
 
 const PIE_SIZE = 160;
 const PIE_RADIUS = 60;
@@ -65,7 +55,50 @@ export function DashboardPage() {
   const { data: estimates = [] } = useEstimates();
   const { data: orders = [] } = useQuery({ queryKey: ['orders'], queryFn: () => ApiClient.getOrders() });
   const { data: invoices = [] } = useQuery({ queryKey: ['invoices'], queryFn: () => ApiClient.getInvoices() });
+  const { data: catalog = [] } = useQuery({ queryKey: ['catalog'], queryFn: () => ApiClient.getCatalog() });
+  const { data: publicSettings } = useQuery({
+    queryKey: ['settings-public'],
+    queryFn: () => ApiClient.getCompanySettingsPublic(),
+  });
+  const { data: catalogCategories = [] } = useQuery({
+    queryKey: ['catalog-categories'],
+    queryFn: () => ApiClient.getCatalogCategories(),
+  });
+  const { data: statsYears = [] } = useQuery({
+    queryKey: ['stats-years'],
+    queryFn: () => ApiClient.getAnnualStatsYears(),
+  });
+  const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
+  const [compareYears, setCompareYears] = useState<number[]>([]);
   const [selectedActivity, setSelectedActivity] = useState<string>('');
+
+  const availableYears = useMemo(() => {
+    const base = statsYears.length ? statsYears : [new Date().getFullYear()];
+    return Array.from(new Set(base)).sort((a, b) => b - a);
+  }, [statsYears]);
+
+  useEffect(() => {
+    if (!availableYears.length) {
+      return;
+    }
+    if (!availableYears.includes(selectedYear)) {
+      setSelectedYear(availableYears[0]);
+    }
+  }, [availableYears, selectedYear]);
+
+  useEffect(() => {
+    if (!availableYears.length) {
+      return;
+    }
+    setCompareYears((prev) => {
+      const cleaned = prev.filter((year) => year !== selectedYear && availableYears.includes(year));
+      if (cleaned.length) {
+        return cleaned;
+      }
+      const fallback = availableYears.find((year) => year < selectedYear);
+      return fallback ? [fallback] : [];
+    });
+  }, [availableYears, selectedYear]);
 
   const summary = useMemo(() => {
     const now = new Date();
@@ -88,19 +121,30 @@ export function DashboardPage() {
     const ordersMonthTotal = ordersThisMonth.reduce((acc, order) => acc + order.totalHT, 0);
     const invoicesMonthTotal = invoicesThisMonth.reduce((acc, invoice) => acc + invoice.amountHT, 0);
     const activeOrders = orders.filter((order) => order.status !== 'CLOSED');
-    const activeOrdersTotal = activeOrders.reduce((acc, order) => acc + order.totalHT, 0);
+    const activeOrdersSubcontract = activeOrders.reduce(
+      (acc, order) => acc + (order.subcontractAmount ?? 0),
+      0,
+    );
+    const activeOrdersTotal = Math.max(
+      0,
+      activeOrders.reduce((acc, order) => acc + order.totalHT - (order.subcontractAmount ?? 0), 0),
+    );
     const conversionRate = estimatesThisMonth.length
       ? (ordersThisMonth.length / estimatesThisMonth.length) * 100
       : 0;
 
     const pendingEstimates = estimates.filter(
-      (estimate) => estimate.status === 'DRAFT' || estimate.status === 'SENT',
+      (estimate) =>
+        estimate.status === 'DRAFT' ||
+        estimate.status === 'SENT' ||
+        estimate.status === 'FOLLOW_UP',
     ).length;
 
     return {
       ordersMonthTotal,
       invoicesMonthTotal,
       activeOrdersTotal,
+      activeOrdersSubcontract,
       conversionRate,
       pendingEstimates,
       activeOrders,
@@ -108,48 +152,194 @@ export function DashboardPage() {
     };
   }, [estimates, invoices, orders]);
 
-  const activityBreakdown = useMemo(() => {
-    const totals: Record<string, number> = {
-      'Scan 3D': 0,
-      'Maquette 3D': 0,
-      Topo: 0,
-      Autres: 0,
+  const netSummary = useMemo(() => {
+    const year = new Date().getFullYear();
+    const totalHT = invoices.reduce((acc, invoice) => {
+      const createdAt = parseDate(invoice.createdAt);
+      if (!createdAt || createdAt.getFullYear() !== year) {
+        return acc;
+      }
+      return acc + invoice.amountHT;
+    }, 0);
+    const chargesAmount = publicSettings?.chargesAmount ?? 0;
+    const chargesDate = publicSettings?.chargesDate ? formatShortDate(publicSettings.chargesDate) : null;
+    return {
+      value: totalHT - chargesAmount,
+      helper: chargesDate ? `au ${chargesDate}` : 'charges non renseignees',
     };
+  }, [invoices, publicSettings]);
+
+  const requestedYears = useMemo(() => {
+    const years = [selectedYear, ...compareYears];
+    return Array.from(new Set(years));
+  }, [compareYears, selectedYear]);
+
+  const { data: annualStats = [] } = useQuery({
+    queryKey: ['stats-annual', requestedYears],
+    queryFn: () => ApiClient.getAnnualStats({ years: requestedYears }),
+    enabled: requestedYears.length > 0,
+  });
+
+  const statsByYear = useMemo(() => {
+    const map = new Map<number, AnnualStats>();
+    annualStats.forEach((item) => {
+      map.set(item.year, normalizeAnnualStats(item));
+    });
+    return map;
+  }, [annualStats]);
+
+  const compareYearsSorted = useMemo(() => [...compareYears].sort((a, b) => b - a), [compareYears]);
+  const baseStats = statsByYear.get(selectedYear) ?? buildEmptyStats(selectedYear);
+  const compareStats = compareYearsSorted.map((year) => statsByYear.get(year) ?? buildEmptyStats(year));
+
+  const compareColors = useMemo(() => {
+    const colors: Record<number, string> = {};
+    compareYearsSorted.forEach((year, index) => {
+      colors[year] = COMPARE_PALETTE[index % COMPARE_PALETTE.length];
+    });
+    return colors;
+  }, [compareYearsSorted]);
+
+  const annualMonthlyRows = useMemo(() => {
+    return MONTH_LABELS.map((label, index) => ({
+      label,
+      baseValue: baseStats.monthlyTotals[index] ?? 0,
+      compareValues: compareStats.map((stat) => ({
+        year: stat.year,
+        value: stat.monthlyTotals[index] ?? 0,
+      })),
+    }));
+  }, [baseStats, compareStats]);
+
+  const annualMonthlyMax = useMemo(() => {
+    const values = [baseStats, ...compareStats].flatMap((stat) => stat.monthlyTotals);
+    return Math.max(1, ...values);
+  }, [baseStats, compareStats]);
+
+  const annualActivity = useMemo(() => {
+    const totals = baseStats.activityTotals ?? {};
+    const totalValue = Object.values(totals).reduce((acc, value) => acc + value, 0);
+    const compareBase = compareStats[0];
+    const compareTotals = compareBase?.activityTotals ?? {};
+    const rows = Object.entries(totals)
+      .map(([label, value]) => {
+        const compareValue = compareTotals[label] ?? 0;
+        const share = totalValue > 0 ? (value / totalValue) * 100 : 0;
+        const deltaPercent =
+          compareBase && compareValue > 0 ? ((value - compareValue) / compareValue) * 100 : null;
+        return { label, value, share, deltaPercent };
+      })
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 6);
+    return { totalValue, rows, compareYear: compareBase?.year ?? null };
+  }, [baseStats, compareStats]);
+
+  const organizationTypeStats = useMemo(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    organizations.forEach((org) => {
+      const raw = org.type?.trim() ?? '';
+      const label = raw ? raw : 'Sans type';
+      const key = raw ? raw.toLowerCase() : '__none__';
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, { label, count: 1 });
+      }
+    });
+    return Array.from(map.values())
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+      .slice(0, 5);
+  }, [organizations]);
+
+  const estimateStatusCounts = useMemo(() => {
+    return {
+      draft: estimates.filter((estimate) => estimate.status === 'DRAFT').length,
+      sent: estimates.filter((estimate) => estimate.status === 'SENT').length,
+      followUp: estimates.filter((estimate) => estimate.status === 'FOLLOW_UP').length,
+    };
+  }, [estimates]);
+
+  const orderCounts = useMemo(() => {
+    const active = orders.filter(
+      (order) =>
+        !order.archivedAt && order.billingMode !== 'SITUATION' && !order.hasFinalInvoice,
+    ).length;
+    const situation = orders.filter(
+      (order) => !order.archivedAt && order.billingMode === 'SITUATION',
+    ).length;
+    return { active, situation };
+  }, [orders]);
+
+  const invoiceStatusCounts = useMemo(() => {
+    const visibleInvoices = invoices.filter((invoice) => !invoice.archivedAt);
+    return {
+      draft: visibleInvoices.filter((invoice) => invoice.status === 'DRAFT').length,
+      sent: visibleInvoices.filter((invoice) => invoice.status === 'SENT').length,
+      remind: visibleInvoices.filter((invoice) => invoice.status === 'REMIND').length,
+    };
+  }, [invoices]);
+
+  const activityBreakdown = useMemo(() => {
     const estimateMap = new Map(estimates.map((estimate) => [estimate.id, estimate]));
+    const catalogMap = new Map(catalog.map((item) => [item.id, item]));
+    const categoryMap = new Map(catalogCategories.map((category) => [category.id, category.name]));
+    const labels = catalogCategories.map((category) => category.name);
+    if (!labels.includes(FALLBACK_ACTIVITY)) {
+      labels.push(FALLBACK_ACTIVITY);
+    }
+    const totals = labels.reduce<Record<string, number>>((acc, label) => {
+      acc[label] = 0;
+      return acc;
+    }, {});
+
     summary.activeOrders.forEach((order) => {
       const estimate = estimateMap.get(order.estimateId);
       if (!estimate) {
         return;
       }
       estimate.lines.forEach((line) => {
-        const key = getActivityLabel(line.label);
-        totals[key] += line.total;
+        const catalogItem = line.catalogItemId ? catalogMap.get(line.catalogItemId) : undefined;
+        const categoryName =
+          catalogItem?.categoryId ? categoryMap.get(catalogItem.categoryId) : undefined;
+        const key = categoryName ?? FALLBACK_ACTIVITY;
+        totals[key] = (totals[key] ?? 0) + line.total;
       });
     });
     const total = Object.values(totals).reduce((acc, value) => acc + value, 0);
-    const rows = Object.entries(totals).map(([label, value]) => ({
+    const rows = labels.map((label) => ({
       label,
-      value,
-      share: total > 0 ? (value / total) * 100 : 0,
+      value: totals[label] ?? 0,
+      share: total > 0 ? ((totals[label] ?? 0) / total) * 100 : 0,
     }));
     return { rows, total };
-  }, [estimates, summary.activeOrders]);
+  }, [catalog, catalogCategories, estimates, summary.activeOrders]);
 
   const activityDetails = useMemo(() => {
-    const details: Record<string, { label: string; total: number; estimateRef: string }[]> = {
-      'Scan 3D': [],
-      'Maquette 3D': [],
-      Topo: [],
-      Autres: [],
-    };
     const estimateMap = new Map(estimates.map((estimate) => [estimate.id, estimate]));
+    const catalogMap = new Map(catalog.map((item) => [item.id, item]));
+    const categoryMap = new Map(catalogCategories.map((category) => [category.id, category.name]));
+    const labels = catalogCategories.map((category) => category.name);
+    if (!labels.includes(FALLBACK_ACTIVITY)) {
+      labels.push(FALLBACK_ACTIVITY);
+    }
+    const details = labels.reduce<Record<string, { label: string; total: number; estimateRef: string }[]>>(
+      (acc, label) => {
+        acc[label] = [];
+        return acc;
+      },
+      {},
+    );
     summary.activeOrders.forEach((order) => {
       const estimate = estimateMap.get(order.estimateId);
       if (!estimate) {
         return;
       }
       estimate.lines.forEach((line) => {
-        const key = getActivityLabel(line.label);
+        const catalogItem = line.catalogItemId ? catalogMap.get(line.catalogItemId) : undefined;
+        const categoryName =
+          catalogItem?.categoryId ? categoryMap.get(catalogItem.categoryId) : undefined;
+        const key = categoryName ?? FALLBACK_ACTIVITY;
         details[key].push({
           label: line.label,
           total: line.total,
@@ -159,7 +349,7 @@ export function DashboardPage() {
     });
     Object.values(details).forEach((rows) => rows.sort((a, b) => b.total - a.total));
     return details;
-  }, [estimates, summary.activeOrders]);
+  }, [catalog, catalogCategories, estimates, summary.activeOrders]);
 
   const monthlyOrders = useMemo(() => {
     const now = new Date();
@@ -188,6 +378,13 @@ export function DashboardPage() {
     '';
   const activeDetails = activeActivity ? activityDetails[activeActivity] ?? [] : [];
 
+  const activityColors = useMemo(() => {
+    return activityBreakdown.rows.reduce<Record<string, string>>((acc, row, index) => {
+      acc[row.label] = ACTIVITY_PALETTE[index % ACTIVITY_PALETTE.length];
+      return acc;
+    }, {});
+  }, [activityBreakdown.rows]);
+
   const pieSegments = useMemo(() => {
     if (activityBreakdown.total <= 0) {
       return [];
@@ -205,10 +402,33 @@ export function DashboardPage() {
         share: row.share,
         path: describeArc(PIE_SIZE / 2, PIE_SIZE / 2, PIE_RADIUS, startAngle, endAngle),
         midAngle,
-        color: ACTIVITY_COLORS[row.label] ?? '#94a3b8',
+        color: activityColors[row.label] ?? '#94a3b8',
       };
     });
-  }, [activityBreakdown]);
+  }, [activityBreakdown, activityColors]);
+
+  const toggleCompareYear = (year: number) => {
+    setCompareYears((prev) => {
+      if (prev.includes(year)) {
+        return prev.filter((value) => value !== year);
+      }
+      return [...prev, year];
+    });
+  };
+
+  const formatCompareLabel = (year: number) => {
+    const delta = selectedYear - year;
+    if (delta === 1) {
+      return `N-1 (${year})`;
+    }
+    if (delta === 2) {
+      return `N-2 (${year})`;
+    }
+    if (delta === 3) {
+      return `N-3 (${year})`;
+    }
+    return `${year}`;
+  };
 
   return (
     <section>
@@ -218,24 +438,41 @@ export function DashboardPage() {
           label="Organisations"
           value={organizations.length}
           helper="clients / prospects"
+          details={organizationTypeStats.map((item) => ({ label: item.label, value: item.count }))}
           onClick={() => navigate('/organizations')}
         />
         <DashboardCard
           label="Devis"
           value={estimates.length}
           helper="avec versioning"
+          details={[
+            { label: 'Brouillon', value: estimateStatusCounts.draft },
+            { label: 'Envoye', value: estimateStatusCounts.sent },
+            { label: 'A relancer', value: estimateStatusCounts.followUp },
+          ]}
+          highlightLabels={['A relancer']}
           onClick={() => navigate('/estimates')}
         />
         <DashboardCard
           label="Commandes"
           value={orders.length}
           helper="workflow en cours"
+          details={[
+            { label: 'Actives', value: orderCounts.active },
+            { label: 'Avec situation', value: orderCounts.situation },
+          ]}
           onClick={() => navigate('/orders')}
         />
         <DashboardCard
           label="Factures"
           value={invoices.length}
           helper="statuts suivi"
+          details={[
+            { label: 'Brouillon', value: invoiceStatusCounts.draft },
+            { label: 'Envoyees', value: invoiceStatusCounts.sent },
+            { label: 'Relance', value: invoiceStatusCounts.remind },
+          ]}
+          highlightLabels={['Relance']}
           onClick={() => navigate('/invoices')}
         />
       </div>
@@ -243,8 +480,10 @@ export function DashboardPage() {
       <h3 style={{ marginTop: 24 }}>Indicateurs cle</h3>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
         <DashboardCard label="CA actif (commandes)" value={formatCurrency(summary.activeOrdersTotal)} helper="non cloturees" />
+        <DashboardCard label="Sous-traitance en cours" value={formatCurrency(summary.activeOrdersSubcontract)} helper="hors CA" />
         <DashboardCard label={`CA commandes (${summary.monthLabel})`} value={formatCurrency(summary.ordersMonthTotal)} helper="HT" />
         <DashboardCard label={`CA factures (${summary.monthLabel})`} value={formatCurrency(summary.invoicesMonthTotal)} helper="HT" />
+        <DashboardCard label="Resultat net" value={formatCurrency(netSummary.value)} helper={netSummary.helper} />
         <DashboardCard label="Conversion devis" value={`${summary.conversionRate.toFixed(0)} %`} helper="sur le mois" />
         <DashboardCard label="Devis en attente" value={summary.pendingEstimates} helper="brouillon / envoye" />
       </div>
@@ -297,8 +536,11 @@ export function DashboardPage() {
                         background: activeActivity === row.label ? '#e2e8f0' : '#fff',
                       }}
                     >
-                      <span style={{ ...legendDotStyle, background: ACTIVITY_COLORS[row.label] ?? '#94a3b8' }} />
-                      <span>{row.label}</span>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ ...legendDotStyle, background: activityColors[row.label] ?? '#94a3b8' }} />
+                        <span>{row.label}</span>
+                      </span>
+                      <span style={{ color: '#64748b' }}>{formatPercent(row.share)}</span>
                     </button>
                   ))}
                 </div>
@@ -315,7 +557,7 @@ export function DashboardPage() {
                         style={{
                           ...barFillStyle,
                           width: `${row.share}%`,
-                          background: ACTIVITY_COLORS[row.label] ?? '#94a3b8',
+                          background: activityColors[row.label] ?? '#94a3b8',
                         }}
                       />
                     </div>
@@ -367,19 +609,231 @@ export function DashboardPage() {
           </div>
         </article>
       </div>
+
+      <h3 style={{ marginTop: 24 }}>Comparatif annuel</h3>
+      <article style={panelStyle}>
+        <header style={panelHeaderStyle}>
+          <div>
+            <h4 style={{ margin: 0 }}>CA HT facture</h4>
+            <p style={{ margin: 0, color: '#64748b' }}>Standard + situation + solde</p>
+          </div>
+          <label style={{ display: 'grid', gap: 4, fontSize: 12, color: '#475569' }}>
+            Annee
+            <select
+              value={selectedYear}
+              onChange={(event) => setSelectedYear(Number(event.target.value))}
+              style={compareSelectStyle}
+            >
+              {availableYears.map((year) => (
+                <option key={year} value={year}>
+                  {year}
+                </option>
+              ))}
+            </select>
+          </label>
+        </header>
+        <div style={{ display: 'grid', gap: 16, marginTop: 12 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <span style={{ fontSize: 12, color: '#64748b' }}>Comparer</span>
+            {availableYears.filter((year) => year !== selectedYear).length ? (
+              availableYears
+                .filter((year) => year !== selectedYear)
+                .map((year) => (
+                  <label key={year} style={compareToggleStyle}>
+                    <input
+                      type="checkbox"
+                      checked={compareYearsSorted.includes(year)}
+                      onChange={() => toggleCompareYear(year)}
+                    />
+                    <span>{formatCompareLabel(year)}</span>
+                  </label>
+                ))
+            ) : (
+              <span style={{ fontSize: 12, color: '#94a3b8' }}>Aucune annee a comparer</span>
+            )}
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr)', gap: 16 }}>
+            <div style={{ display: 'grid', gap: 16 }}>
+              <div style={detailPanelStyle}>
+                <div style={{ display: 'grid', gap: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+                    <span style={{ color: BASE_YEAR_COLOR, fontWeight: 600 }}>Total {selectedYear}</span>
+                    <span>{formatCurrency(baseStats.totalHT)}</span>
+                  </div>
+                  {compareStats.map((stat) => (
+                    <div key={stat.year} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                      <span style={{ color: compareColors[stat.year] ?? '#64748b' }}>
+                        {formatCompareLabel(stat.year)}
+                      </span>
+                      <span>
+                        {formatCurrency(stat.totalHT)}{' '}
+                        <span style={{ color: '#94a3b8' }}>
+                          {formatDeltaPercent(baseStats.totalHT, stat.totalHT)}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: 'grid', gap: 10 }}>
+                {annualMonthlyRows.map((row) => (
+                  <div key={row.label} style={{ display: 'grid', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+                      <span>
+                        {row.label} {selectedYear}
+                      </span>
+                      <span>{formatCurrency(row.baseValue)}</span>
+                    </div>
+                    {row.compareValues.length ? (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11 }}>
+                        {row.compareValues.map((item) => (
+                          <span key={item.year} style={{ color: compareColors[item.year] ?? '#64748b' }}>
+                            {item.year}: {formatCurrency(item.value)}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div style={{ ...barTrackStyle, position: 'relative' }}>
+                      <div
+                        style={{
+                          ...barFillStyle,
+                          width: `${(row.baseValue / annualMonthlyMax) * 100}%`,
+                          background: BASE_YEAR_COLOR,
+                        }}
+                      />
+                      {row.compareValues.map((item) =>
+                        item.value > 0 ? (
+                          <span
+                            key={item.year}
+                            style={{
+                              position: 'absolute',
+                              left: `${(item.value / annualMonthlyMax) * 100}%`,
+                              top: 0,
+                              bottom: 0,
+                              width: 2,
+                              background: compareColors[item.year] ?? '#64748b',
+                            }}
+                          />
+                        ) : null,
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div style={detailPanelStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <div>
+                  <strong>CA par activite {selectedYear}</strong>
+                  <p style={{ margin: 0, color: '#64748b', fontSize: 12 }}>
+                    {annualActivity.compareYear ? `Delta vs ${annualActivity.compareYear}` : 'Part du total'}
+                  </p>
+                </div>
+                <strong>{formatCurrency(annualActivity.totalValue)}</strong>
+              </div>
+              {annualActivity.rows.length === 0 ? (
+                <p style={{ margin: '8px 0 0', color: '#64748b' }}>Aucune donnee.</p>
+              ) : (
+                <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>
+                  {annualActivity.rows.map((row) => (
+                    <div key={row.label} style={{ display: 'grid', gap: 6 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+                        <span>{row.label}</span>
+                        <span>{formatCurrency(row.value)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#64748b' }}>
+                        <span>{formatPercent(row.share)}</span>
+                        <span
+                          style={{
+                            color:
+                              row.deltaPercent === null
+                                ? '#94a3b8'
+                                : row.deltaPercent >= 0
+                                  ? '#16a34a'
+                                  : '#dc2626',
+                          }}
+                        >
+                          {row.deltaPercent === null ? '-' : formatSignedPercent(row.deltaPercent)}
+                        </span>
+                      </div>
+                      <div style={barTrackStyle}>
+                        <div
+                          style={{
+                            ...barFillStyle,
+                            width: `${row.share}%`,
+                            background: BASE_YEAR_COLOR,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </article>
     </section>
   );
 }
+
+const buildEmptyStats = (year: number): AnnualStats => ({
+  year,
+  totalHT: 0,
+  monthlyTotals: Array.from({ length: 12 }, () => 0),
+  activityTotals: {},
+  source: 'live',
+});
+
+const normalizeAnnualStats = (stats: AnnualStats): AnnualStats => {
+  const monthlyTotals = Array.from({ length: 12 }, (_, index) => {
+    const value = stats.monthlyTotals?.[index] ?? 0;
+    return Number.isFinite(value) ? value : 0;
+  });
+  const activityTotals: Record<string, number> = {};
+  Object.entries(stats.activityTotals ?? {}).forEach(([label, value]) => {
+    const numeric = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    activityTotals[label] = numeric;
+  });
+  const totalHT =
+    typeof stats.totalHT === 'number' && Number.isFinite(stats.totalHT)
+      ? stats.totalHT
+      : monthlyTotals.reduce((acc, value) => acc + value, 0);
+  return {
+    ...stats,
+    totalHT,
+    monthlyTotals,
+    activityTotals,
+  };
+};
+
+const formatDeltaPercent = (baseValue: number, compareValue: number): string => {
+  if (!Number.isFinite(baseValue) || !Number.isFinite(compareValue) || compareValue <= 0) {
+    return '-';
+  }
+  const delta = ((baseValue - compareValue) / compareValue) * 100;
+  const sign = delta >= 0 ? '+' : '';
+  return `${sign}${delta.toFixed(0)} %`;
+};
+
+const formatSignedPercent = (value: number): string => {
+  const sign = value >= 0 ? '+' : '';
+  return `${sign}${value.toFixed(0)} %`;
+};
 
 function DashboardCard({
   label,
   value,
   helper,
+  details,
+  highlightLabels,
   onClick,
 }: {
   label: string;
   value: number | string;
   helper?: string;
+  details?: { label: string; value: number | string }[];
+  highlightLabels?: string[];
   onClick?: () => void;
 }) {
   const content = (
@@ -387,6 +841,22 @@ function DashboardCard({
       <p style={{ margin: 0, fontSize: 14, color: '#64748b' }}>{label}</p>
       <strong style={{ fontSize: 28 }}>{value}</strong>
       {helper && <p style={{ margin: 0, fontSize: 12, color: '#94a3b8' }}>{helper}</p>}
+      {details && details.length > 0 ? (
+        <div style={{ marginTop: 8, display: 'grid', gap: 4 }}>
+          {details.map((item) => {
+            const shouldHighlight = highlightLabels?.includes(item.label);
+            return (
+            <div
+              key={item.label}
+              style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#64748b' }}
+            >
+              <span style={shouldHighlight ? detailAlertLabelStyle : undefined}>{item.label}</span>
+              <span style={shouldHighlight ? detailAlertValueStyle : detailValueStyle}>{item.value}</span>
+            </div>
+            );
+          })}
+        </div>
+      ) : null}
     </>
   );
 
@@ -442,15 +912,31 @@ const barFillStyle: React.CSSProperties = {
   background: '#0ea5e9',
 };
 
+const detailValueStyle: React.CSSProperties = {
+  color: '#0f172a',
+};
+
+const detailAlertLabelStyle: React.CSSProperties = {
+  color: '#dc2626',
+  fontWeight: 700,
+};
+
+const detailAlertValueStyle: React.CSSProperties = {
+  color: '#dc2626',
+  fontWeight: 700,
+};
+
 const legendButtonStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
+  justifyContent: 'space-between',
   gap: 8,
   border: '1px solid #e2e8f0',
   borderRadius: 999,
   padding: '4px 10px',
   fontSize: 12,
   cursor: 'pointer',
+  minWidth: 140,
 };
 
 const legendDotStyle: React.CSSProperties = {
@@ -465,4 +951,24 @@ const detailPanelStyle: React.CSSProperties = {
   borderRadius: 10,
   border: '1px solid #e2e8f0',
   background: '#f8fafc',
+};
+
+const compareSelectStyle: React.CSSProperties = {
+  borderRadius: 8,
+  border: '1px solid #cbd5f5',
+  padding: '6px 8px',
+  fontSize: 12,
+  cursor: 'pointer',
+};
+
+const compareToggleStyle: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  borderRadius: 999,
+  border: '1px solid #e2e8f0',
+  padding: '4px 10px',
+  fontSize: 12,
+  background: '#fff',
+  cursor: 'pointer',
 };

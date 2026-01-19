@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { InvoiceStatus, Organization, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { StatsService } from '../stats/stats.service';
 import { UpdateCompanySettingsDto } from './dto/update-company-settings.dto';
 
 type ExportFormat = 'csv' | 'json';
@@ -93,6 +94,10 @@ export interface CompanySettingsEntity {
   footerDataUrl?: string;
   logoWidthMm?: number | null;
   footerHeightMm?: number | null;
+  estimateFollowUpDays: number;
+  invoiceRemindDays: number;
+  chargesDate?: string;
+  chargesAmount?: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -106,7 +111,10 @@ export interface ArchiveResult {
 
 @Injectable()
 export class SettingsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly stats: StatsService,
+  ) {}
 
   async getSettings(): Promise<CompanySettingsEntity> {
     let settings = await this.prisma.companySettings.findFirst();
@@ -128,6 +136,7 @@ export class SettingsService {
   }
 
   async archiveYear(year: number): Promise<ArchiveResult> {
+    await this.stats.snapshotYear(year);
     const { start, end } = this.getYearRange(year);
     const invoices = await this.prisma.invoice.findMany({
       where: {
@@ -900,6 +909,10 @@ export class SettingsService {
     footerDataUrl: string | null;
     logoWidthMm: number | null;
     footerHeightMm: number | null;
+    estimateFollowUpDays: number | null;
+    invoiceRemindDays: number | null;
+    chargesDate: Date | null;
+    chargesAmount: Prisma.Decimal | null;
     createdAt: Date;
     updatedAt: Date;
   }): CompanySettingsEntity {
@@ -920,6 +933,10 @@ export class SettingsService {
       footerDataUrl: settings.footerDataUrl ?? undefined,
       logoWidthMm: settings.logoWidthMm ?? null,
       footerHeightMm: settings.footerHeightMm ?? null,
+      estimateFollowUpDays: settings.estimateFollowUpDays ?? 15,
+      invoiceRemindDays: settings.invoiceRemindDays ?? 30,
+      chargesDate: settings.chargesDate ? settings.chargesDate.toISOString() : undefined,
+      chargesAmount: settings.chargesAmount === null ? null : Number(settings.chargesAmount),
       createdAt: settings.createdAt.toISOString(),
       updatedAt: settings.updatedAt.toISOString(),
     };

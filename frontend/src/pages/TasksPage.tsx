@@ -67,6 +67,19 @@ const parseHours = (value: string) => {
   return Math.round(hours * 60);
 };
 
+const stripTaskAmount = (description: string) => {
+  const match = description.match(/^Commande\s+([^:]+):\s*(.+)$/);
+  if (!match) {
+    return description;
+  }
+  const [, reference, rest] = match;
+  const cleaned = rest.replace(/\s+x\s+[0-9.,\s]+EUR\s*$/i, '').trim();
+  if (!cleaned) {
+    return `Commande ${reference}`;
+  }
+  return `Commande ${reference}: ${cleaned}`;
+};
+
 const getErrorMessage = (error: unknown, fallback: string) => {
   if (!error || typeof error !== 'object') {
     return fallback;
@@ -434,15 +447,16 @@ export function TasksPage() {
               const isEditing = editingId === task.id;
               const canEditTask = canEdit || (user?.role === 'LECTURE' && task.assignee.id === user.id);
               const typeLabel = task.catalogItem?.label ?? 'Sans typologie';
+              const descriptionText = task.description ? stripTaskAmount(task.description) : '';
               return (
                 <tr key={task.id}>
                   <td style={cellStyle}>
                   {isEditing ? (
                     <div style={{ display: 'grid', gap: 6 }}>
                       <strong>{task.title}</strong>
-                      {task.description ? (
+                      {descriptionText ? (
                         <p style={{ margin: '4px 0 0', color: '#475569', fontSize: 12 }}>
-                          {task.description}
+                          {descriptionText}
                         </p>
                       ) : null}
                       {canEditTask ? (
@@ -457,8 +471,8 @@ export function TasksPage() {
                   ) : (
                     <>
                       <strong>{task.title}</strong>
-                      {task.description ? (
-                        <p style={{ margin: '4px 0 0', color: '#475569', fontSize: 12 }}>{task.description}</p>
+                      {descriptionText ? (
+                        <p style={{ margin: '4px 0 0', color: '#475569', fontSize: 12 }}>{descriptionText}</p>
                       ) : null}
                       {task.comment ? (
                         <p style={{ margin: '4px 0 0', color: '#64748b', fontSize: 12 }}>

@@ -2,9 +2,20 @@ import { Injectable } from '@nestjs/common';
 import * as fs from 'fs';
 import puppeteer from 'puppeteer-core';
 
+export interface PdfRenderOptions {
+  headerTemplate?: string;
+  footerTemplate?: string;
+  margin?: {
+    top?: string;
+    right?: string;
+    bottom?: string;
+    left?: string;
+  };
+}
+
 @Injectable()
 export class PdfService {
-  async renderHtml(html: string): Promise<Buffer> {
+  async renderHtml(html: string, options: PdfRenderOptions = {}): Promise<Buffer> {
     const executablePath = this.resolveExecutablePath();
     const browser = await puppeteer.launch({
       executablePath,
@@ -16,10 +27,15 @@ export class PdfService {
       const page = await browser.newPage();
       await page.setContent(html, { waitUntil: 'networkidle0' });
       await page.emulateMediaType('print');
+      const displayHeaderFooter = Boolean(options.headerTemplate || options.footerTemplate);
       const buffer = await page.pdf({
         format: 'A4',
         printBackground: true,
         preferCSSPageSize: true,
+        displayHeaderFooter,
+        headerTemplate: options.headerTemplate ?? '<div></div>',
+        footerTemplate: options.footerTemplate ?? '',
+        margin: options.margin,
       });
       await page.close();
       return buffer;

@@ -1,23 +1,26 @@
 # Codex Notes
-- Decision: historique devis/commandes/factures rattache a l'organisation, pas aux contacts.
-- Decision: fiche organisation sur /organizations/:id, liste sur /organizations.
-- Decision: suppression du "responsable" catalogue; assignation par ligne de commande (admin).
-- Decision: creation facture supprime les tasks liees a la commande.
-- Decision: detection commande facturee via order.hasInvoice (inclut factures archivees).
-- Decision: factures: statut verrouille apres validation (bouton Valider / Modifier).
-- Decision: ordre des lignes devis via champ position (Monter/Descendre).
-- Decision: UI Commandes sans select statut; badge + couleurs (en cours vs facturation).
-- Decision: listes devis/commandes/factures en sections repliables pour garder le focus sur l actif.
-- Decision: historique organisation renvoie vers les pages ciblees avec ?focus=ID.
-- Decision: devis actifs = Brouillon/Envoye/Accepte; archives = Refuse + convertis.
-- Decision: commandes archivees des qu une facture existe.
-- Decision: factures actives = Brouillon/A envoyer/Relance/Envoyee; archivees = Payee.
-- Decision: Parametres admin only (identite societe, exports CSV/JSON, archivage par annee, logo/pied). Backups hors UI.
-- Decision: logo/pied de page stockes en base (dataUrl PNG) et exposes via /settings/public.
-- Piege: base sans archivedAt + EstimateLine.position + CompanySettings -> 500 sur /orders /estimates /invoices /settings (corriger via prisma db push).
-- Piege: prisma migrate dev detecte drift (migration 20260109151807_ manquante local) -> reset si data test.
-- Piege: backend crash si express absent apres ajout json limit (rebuild image).
-- Note: sur Windows, corepack enable peut echouer (droits). Utiliser "corepack pnpm".
-- TODO: ajuster rendu PDF devis/factures (logo taille, validite 30j, objet, descriptions).
-- TODO: champ commentaire editable pour les taches (UI).
-- TODO: regler la gestion des migrations sans reset si data a conserver.
+- Docker only. Commands:
+  - docker compose -f infrastructure/docker-compose.dev.yml up -d --build backend
+  - docker compose -f infrastructure/docker-compose.dev.yml up -d --build frontend
+- Default admin auto-created when DB is empty:
+  - email: contact@acbim.fr
+  - password: @cbiM_15000!!!
+- Devis:
+  - Status: DRAFT, SENT, FOLLOW_UP (A relancer), ACCEPTED, REJECTED, ARCHIVED.
+  - Follow-up auto uses settings (estimateRemindDays) and updatedAt.
+  - Issue date editable; validUntil recalculated from issueDate.
+  - Discount percent on HT; PDF shows HT before/after remise + percent.
+  - Lines can be "sans prix" (no totals/discount). Free lines have bold/color for PDF only.
+- Commandes:
+  - UI sections: actives, avec situation, facturees. Status filter removed on front.
+  - Delete rules enforced; when invoice exists, order deletion blocked.
+- Factures:
+  - Standard, situation, solde. Follow-up auto uses settings (invoiceRemindDays) and updatedAt.
+  - Commentaire interne; issue/due dates editable unless status locked.
+  - Status lock/unlock via Validate/Modifier (admin only).
+- Catalog:
+  - Super categories required; rename allowed, delete blocked.
+  - Free lines default to "Autres".
+- PDF templates:
+  - Devis: backend/assets/MEP_DEVIS/ACBIM_Devis_Page1.pdf + ACBIM_Devis_Page2.pdf
+  - Factures: same for content pages + ACBIM_Fact_Page2.pdf always last.

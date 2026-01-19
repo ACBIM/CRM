@@ -3,6 +3,7 @@
 import type {
   AuthSession,
   AuthUser,
+  CatalogCategory,
   CatalogItem,
   Contact,
   CompanySettings,
@@ -14,6 +15,7 @@ import type {
   OrderDetail,
   Invoice,
   InvoiceDetail,
+  AnnualStats,
   OrganizationSummary,
   Task,
 } from './types';
@@ -118,16 +120,49 @@ export const ApiClient = {
     const { data } = await api.get<CatalogItem[]>('/catalog');
     return data;
   },
-  async createCatalogItem(payload: Omit<CatalogItem, 'id'>): Promise<CatalogItem> {
+  async getCatalogCategories(): Promise<CatalogCategory[]> {
+    const { data } = await api.get<CatalogCategory[]>('/catalog/categories');
+    return data;
+  },
+  async createCatalogCategory(payload: { name: string }): Promise<CatalogCategory> {
+    const { data } = await api.post<CatalogCategory>('/catalog/categories', payload);
+    return data;
+  },
+  async updateCatalogCategory(id: string, payload: { name?: string }): Promise<CatalogCategory> {
+    const { data } = await api.put<CatalogCategory>(`/catalog/categories/${id}`, payload);
+    return data;
+  },
+  async createCatalogItem(payload: {
+    label: string;
+    description?: string;
+    categoryId: string;
+    unit: CatalogItem['unit'];
+    unitPrice: number;
+    hidePrice?: boolean;
+  }): Promise<CatalogItem> {
     const { data } = await api.post<CatalogItem>('/catalog', payload);
     return data;
   },
-  async updateCatalogItem(id: string, payload: Partial<Omit<CatalogItem, 'id'>>): Promise<CatalogItem> {
+  async updateCatalogItem(
+    id: string,
+    payload: {
+      label?: string;
+      description?: string | null;
+      categoryId?: string;
+      unit?: CatalogItem['unit'];
+      unitPrice?: number;
+      hidePrice?: boolean;
+    },
+  ): Promise<CatalogItem> {
     const { data } = await api.put<CatalogItem>(`/catalog/${id}`, payload);
     return data;
   },
   async deleteCatalogItem(id: string): Promise<CatalogItem> {
     const { data } = await api.delete<CatalogItem>(`/catalog/${id}`);
+    return data;
+  },
+  async duplicateCatalogItem(id: string): Promise<CatalogItem> {
+    const { data } = await api.post<CatalogItem>(`/catalog/${id}/duplicate`);
     return data;
   },
   async getEstimates(params?: { includeArchived?: boolean }): Promise<Estimate[]> {
@@ -142,6 +177,10 @@ export const ApiClient = {
     const { data } = await api.put<Estimate>(`/estimates/${id}`, payload);
     return data;
   },
+  async deleteEstimate(id: string): Promise<Estimate> {
+    const { data } = await api.delete<Estimate>(`/estimates/${id}`);
+    return data;
+  },
   async getEstimatePdf(id: string): Promise<Blob> {
     const { data } = await api.get(`/estimates/${id}/pdf`, { responseType: 'blob' });
     return data as Blob;
@@ -154,8 +193,12 @@ export const ApiClient = {
     const { data } = await api.post<Order>('/orders', payload);
     return data;
   },
-  async updateOrder(id: string, payload: { status: string }): Promise<Order> {
+  async updateOrder(id: string, payload: { status?: string; subcontractAmount?: number }): Promise<Order> {
     const { data } = await api.put<Order>(`/orders/${id}`, payload);
+    return data;
+  },
+  async deleteOrder(id: string): Promise<Order> {
+    const { data } = await api.delete<Order>(`/orders/${id}`);
     return data;
   },
   async getOrderDetails(id: string): Promise<OrderDetail> {
@@ -177,12 +220,38 @@ export const ApiClient = {
     const { data } = await api.get<InvoiceDetail>(`/invoices/${id}/details`);
     return data;
   },
-  async createInvoice(payload: { orderId: string }): Promise<Invoice> {
+  async getInvoicePdf(id: string): Promise<Blob> {
+    const { data } = await api.get(`/invoices/${id}/pdf`, { responseType: 'blob' });
+    return data as Blob;
+  },
+  async createInvoice(payload: {
+    orderId: string;
+    issueDate?: string;
+    dueDate?: string;
+    amountHT?: number;
+    situationMode?: 'LINES' | 'GLOBAL';
+    situationLineIds?: string[];
+    situationPercent?: number;
+    situationLinePercents?: Record<string, number>;
+  }): Promise<Invoice> {
     const { data } = await api.post<Invoice>('/invoices', payload);
     return data;
   },
-  async updateInvoice(id: string, payload: { status: string }): Promise<Invoice> {
+  async updateInvoice(
+    id: string,
+    payload: {
+      status?: string;
+      issueDate?: string;
+      dueDate?: string;
+      amountHT?: number;
+      comment?: string | null;
+    },
+  ): Promise<Invoice> {
     const { data } = await api.put<Invoice>(`/invoices/${id}`, payload);
+    return data;
+  },
+  async deleteInvoice(id: string): Promise<Invoice> {
+    const { data } = await api.delete<Invoice>(`/invoices/${id}`);
     return data;
   },
   async lockInvoiceStatus(id: string, status: string): Promise<Invoice> {
@@ -252,6 +321,15 @@ export const ApiClient = {
       '/settings/archive/restore',
       payload,
     );
+    return data;
+  },
+  async getAnnualStatsYears(): Promise<number[]> {
+    const { data } = await api.get<number[]>('/stats/years');
+    return data;
+  },
+  async getAnnualStats(payload: { years: number[] }): Promise<AnnualStats[]> {
+    const years = payload.years.join(',');
+    const { data } = await api.get<AnnualStats[]>('/stats/annual', { params: { years } });
     return data;
   },
   async exportData(params: {

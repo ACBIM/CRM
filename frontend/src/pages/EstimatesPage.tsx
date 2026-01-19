@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { ApiClient } from '@/lib/api';
-import type { Estimate } from '@/lib/types';
+import type { CatalogItem, Estimate } from '@/lib/types';
 import { useOrganizations } from '@/modules/crm/useOrganizations';
 import { useEstimates } from '@/modules/estimates/useEstimates';
 
@@ -56,48 +56,18 @@ const downloadBlob = (blob: Blob, filename: string) => {
   window.URL.revokeObjectURL(url);
 };
 
-const ESTIMATE_STATUS_LABELS: Record<string, string> = {
-  DRAFT: 'Brouillon',
-  SENT: 'Envoye',
-  ACCEPTED: 'Accepte',
-  REJECTED: 'Refuse',
-  ARCHIVED: 'Archive',
-};
-
-const getStatusLabel = (value: string) => ESTIMATE_STATUS_LABELS[value] ?? value;
+const ESTIMATE_STATUS_OPTIONS = [
+  { value: 'DRAFT', label: 'Brouillon' },
+  { value: 'SENT', label: 'Envoye' },
+  { value: 'FOLLOW_UP', label: 'A relancer' },
+  { value: 'ACCEPTED', label: 'Accepte' },
+  { value: 'REJECTED', label: 'Refuse' },
+  { value: 'ARCHIVED', label: 'Archive' },
+] as const;
 
 const ACTIVE_ESTIMATE_STATUSES = new Set(['DRAFT', 'SENT', 'ACCEPTED']);
+const FOLLOW_UP_ESTIMATE_STATUSES = new Set(['FOLLOW_UP']);
 const CLOSED_ESTIMATE_STATUSES = new Set(['REJECTED', 'ARCHIVED']);
-
-const ESTIMATE_STATUS_BADGES: Record<
-  string,
-  { background: string; color: string; border: string }
-> = {
-  DRAFT: { background: '#f1f5f9', color: '#475569', border: '#cbd5f5' },
-  SENT: { background: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' },
-  ACCEPTED: { background: '#ecfdf3', color: '#15803d', border: '#bbf7d0' },
-  REJECTED: { background: '#fef2f2', color: '#b91c1c', border: '#fecaca' },
-  ARCHIVED: { background: '#f8fafc', color: '#64748b', border: '#e2e8f0' },
-};
-
-const getStatusBadgeStyle = (value: string): React.CSSProperties => {
-  const colors = ESTIMATE_STATUS_BADGES[value] ?? {
-    background: '#f8fafc',
-    color: '#64748b',
-    border: '#e2e8f0',
-  };
-  return {
-    display: 'inline-flex',
-    alignItems: 'center',
-    padding: '2px 8px',
-    borderRadius: 999,
-    fontSize: 12,
-    fontWeight: 600,
-    background: colors.background,
-    color: colors.color,
-    border: `1px solid ${colors.border}`,
-  };
-};
 
 const orderBadgeStyle: React.CSSProperties = {
   display: 'inline-flex',
@@ -117,6 +87,7 @@ const ESTIMATE_STATUS_CARDS: Record<
 > = {
   DRAFT: { background: '#f8fafc', border: '#e2e8f0', accent: '#94a3b8', header: '#f1f5f9' },
   SENT: { background: '#eef6ff', border: '#dbeafe', accent: '#60a5fa', header: '#e0f2fe' },
+  FOLLOW_UP: { background: '#fff7ed', border: '#fed7aa', accent: '#fb923c', header: '#ffedd5' },
   ACCEPTED: { background: '#ecfdf3', border: '#bbf7d0', accent: '#34d399', header: '#dcfce7' },
   REJECTED: { background: '#fff1f2', border: '#fecdd3', accent: '#f43f5e', header: '#ffe4e6' },
   ARCHIVED: { background: '#f1f5f9', border: '#e2e8f0', accent: '#94a3b8', header: '#e2e8f0' },
@@ -146,7 +117,7 @@ export function EstimatesPage() {
   const focusId = searchParams.get('focus') ?? '';
   const showArchivedDefault = searchParams.get('archives') === '1';
   const [showArchived, setShowArchived] = useState(showArchivedDefault);
-  const { data: estimates = [], isLoading, createEstimate } = useEstimates({
+  const { data: estimates = [], isLoading, createEstimate, updateEstimate } = useEstimates({
     includeArchived: showArchived,
   });
   const { data: organizations = [] } = useOrganizations();
@@ -160,9 +131,13 @@ export function EstimatesPage() {
   });
   const [expandedEstimateId, setExpandedEstimateId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [statusErrorMessage, setStatusErrorMessage] = useState<string | null>(null);
+  const [pendingStatuses, setPendingStatuses] = useState<Record<string, string>>({});
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [creatingEstimateId, setCreatingEstimateId] = useState<string | null>(null);
   const [duplicatingEstimateId, setDuplicatingEstimateId] = useState<string | null>(null);
   const [downloadingEstimateId, setDownloadingEstimateId] = useState<string | null>(null);
+  const [deletingEstimateId, setDeletingEstimateId] = useState<string | null>(null);
   const [pdfErrorMessage, setPdfErrorMessage] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
   const [filterOrganizationId, setFilterOrganizationId] = useState('');
@@ -171,14 +146,20 @@ export function EstimatesPage() {
   const [filterStartDate, setFilterStartDate] = useState('');
   const [filterEndDate, setFilterEndDate] = useState('');
   const [sortBy, setSortBy] = useState('date_desc');
-  const [showActive, setShowActive] = useState(true);
+  const [showActive, setShowActive] = useState(false);
+  const [showFollowUp, setShowFollowUp] = useState(false);
   const [showConverted, setShowConverted] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
-  const [showArchivedSection, setShowArchivedSection] = useState(showArchivedDefault);
+  const [showArchivedSection, setShowArchivedSection] = useState(false);
+  const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
 
   const createOrder = useMutation({
     mutationFn: (payload: { estimateId: string }) => ApiClient.createOrder(payload),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['orders'] }),
+  });
+  const deleteEstimate = useMutation({
+    mutationFn: (estimateId: string) => ApiClient.deleteEstimate(estimateId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['estimates'] }),
   });
 
   const handleCreateOrder = async (estimateId: string) => {
@@ -207,12 +188,20 @@ export function EstimatesPage() {
         organizationId: estimate.organizationId,
         title: `${estimate.title} (copie)`,
         status: 'DRAFT',
+        issueDate: estimate.issueDate ?? undefined,
+        discountPercent: estimate.discountPercent ?? 0,
         lines: estimate.lines.map((line) => ({
           ...(line.catalogItemId ? { catalogItemId: line.catalogItemId } : {}),
           label: line.label,
+          description: line.description ?? undefined,
           unit: line.unit,
           unitPrice: line.unitPrice,
           quantity: line.quantity,
+          extraFee: line.extraFee ?? 0,
+          hidePrice: line.hidePrice ?? false,
+          styleBold: line.styleBold ?? true,
+          styleColor: line.styleColor ?? undefined,
+          internalNote: line.internalNote ?? undefined,
         })),
       });
       navigate(`/estimates/${duplicated.id}/edit`);
@@ -220,6 +209,22 @@ export function EstimatesPage() {
       setErrorMessage(getErrorMessage(error, 'Duplication impossible.'));
     } finally {
       setDuplicatingEstimateId(null);
+    }
+  };
+
+  const handleDeleteEstimate = async (estimateId: string) => {
+    const confirmed = window.confirm('Supprimer ce devis ?');
+    if (!confirmed) {
+      return;
+    }
+    setErrorMessage(null);
+    setDeletingEstimateId(estimateId);
+    try {
+      await deleteEstimate.mutateAsync(estimateId);
+    } catch (error) {
+      setErrorMessage(getErrorMessage(error, 'Suppression impossible.'));
+    } finally {
+      setDeletingEstimateId(null);
     }
   };
 
@@ -236,12 +241,49 @@ export function EstimatesPage() {
     }
   };
 
+  const handleStatusChange = (estimate: Estimate, nextStatus: string) => {
+    setStatusErrorMessage(null);
+    setPendingStatuses((prev) => {
+      const next = { ...prev };
+      if (nextStatus === estimate.status) {
+        delete next[estimate.id];
+      } else {
+        next[estimate.id] = nextStatus;
+      }
+      return next;
+    });
+  };
+
+  const handleStatusValidate = async (estimate: Estimate) => {
+    if (orderedEstimateIds.has(estimate.id)) {
+      return;
+    }
+    const nextStatus = pendingStatuses[estimate.id];
+    if (!nextStatus || nextStatus === estimate.status) {
+      return;
+    }
+    setUpdatingStatusId(estimate.id);
+    setStatusErrorMessage(null);
+    try {
+      await updateEstimate({ id: estimate.id, data: { status: nextStatus } });
+      setPendingStatuses((prev) => {
+        const next = { ...prev };
+        delete next[estimate.id];
+        return next;
+      });
+    } catch (error) {
+      setStatusErrorMessage(getErrorMessage(error, 'Mise a jour du statut impossible.'));
+    } finally {
+      setUpdatingStatusId(null);
+    }
+  };
+
   const orderedEstimateIds = new Set(orders.map((order) => order.estimateId));
   const organizationMap = useMemo(
     () => new Map(organizations.map((org) => [org.id, org.name])),
     [organizations],
   );
-  const catalogMap = useMemo(() => new Map(catalog.map((item) => [item.id, item.label])), [catalog]);
+  const catalogMap = useMemo(() => new Map(catalog.map((item) => [item.id, item])), [catalog]);
 
   const filteredEstimates = useMemo(() => {
     const search = searchText.trim().toLowerCase();
@@ -255,7 +297,7 @@ export function EstimatesPage() {
     if (endDate) {
       endDate.setHours(23, 59, 59, 999);
     }
-    const articleLabel = filterArticleId ? catalogMap.get(filterArticleId) : undefined;
+    const articleLabel = filterArticleId ? catalogMap.get(filterArticleId)?.label : undefined;
 
     const filtered = estimates.filter((estimate) => {
       if (!showArchived && estimate.archivedAt) {
@@ -357,6 +399,16 @@ export function EstimatesPage() {
       ),
     [filteredEstimates, orderedEstimateIds],
   );
+  const followUpEstimates = useMemo(
+    () =>
+      filteredEstimates.filter(
+        (estimate) =>
+          !estimate.archivedAt &&
+          !orderedEstimateIds.has(estimate.id) &&
+          FOLLOW_UP_ESTIMATE_STATUSES.has(estimate.status),
+      ),
+    [filteredEstimates, orderedEstimateIds],
+  );
   const convertedEstimates = useMemo(
     () =>
       filteredEstimates.filter(
@@ -386,6 +438,9 @@ export function EstimatesPage() {
     if (activeEstimates.some((estimate) => estimate.id === focusId)) {
       setShowActive(true);
     }
+    if (followUpEstimates.some((estimate) => estimate.id === focusId)) {
+      setShowFollowUp(true);
+    }
     if (convertedEstimates.some((estimate) => estimate.id === focusId)) {
       setShowConverted(true);
     }
@@ -395,11 +450,24 @@ export function EstimatesPage() {
     if (archivedEstimates.some((estimate) => estimate.id === focusId)) {
       setShowArchivedSection(true);
     }
-  }, [focusId, activeEstimates, convertedEstimates, closedEstimates, archivedEstimates]);
+  }, [focusId, activeEstimates, followUpEstimates, convertedEstimates, closedEstimates, archivedEstimates]);
+
+  useEffect(() => {
+    if (Object.keys(pendingStatuses).length > 0) {
+      setPendingStatuses({});
+    }
+  }, [estimates]);
 
   if (isLoading) {
     return <p>Chargement des devis...</p>;
   }
+
+  const handleToggleDetails = (estimateId: string) => {
+    setExpandedDetails((prev) => ({
+      ...prev,
+      [estimateId]: !prev[estimateId],
+    }));
+  };
 
   return (
     <section>
@@ -418,6 +486,7 @@ export function EstimatesPage() {
       </header>
 
       {errorMessage ? <p style={{ color: '#b91c1c' }}>{errorMessage}</p> : null}
+      {statusErrorMessage ? <p style={{ color: '#b91c1c' }}>{statusErrorMessage}</p> : null}
       {pdfErrorMessage ? <p style={{ color: '#b91c1c' }}>{pdfErrorMessage}</p> : null}
 
       {estimates.length === 0 ? (
@@ -453,10 +522,10 @@ export function EstimatesPage() {
                 <select value={filterArticleId} onChange={(event) => setFilterArticleId(event.target.value)}>
                   <option value="">Tous</option>
                   {[...catalogMap.entries()]
-                    .sort((a, b) => a[1].localeCompare(b[1]))
-                    .map(([id, label]) => (
+                    .sort((a, b) => a[1].label.localeCompare(b[1].label))
+                    .map(([id, item]) => (
                       <option key={id} value={id}>
-                        {label}
+                        {item.label}
                       </option>
                     ))}
                 </select>
@@ -465,11 +534,11 @@ export function EstimatesPage() {
                 Statut
                 <select value={filterStatus} onChange={(event) => setFilterStatus(event.target.value)}>
                   <option value="">Tous</option>
-                  <option value="DRAFT">Brouillon</option>
-                  <option value="SENT">Envoye</option>
-                  <option value="ACCEPTED">Accepte</option>
-                  <option value="REJECTED">Refuse</option>
-                  <option value="ARCHIVED">Archive</option>
+                  {ESTIMATE_STATUS_OPTIONS.map((status) => (
+                    <option key={status.value} value={status.value}>
+                      {status.label}
+                    </option>
+                  ))}
                 </select>
               </label>
               <label style={{ ...filterLabelStyle, minWidth: 140 }}>
@@ -539,14 +608,66 @@ export function EstimatesPage() {
                         organizationName={organizationMap.get(estimate.organizationId) ?? ''}
                         focusId={focusId}
                         orderedEstimateIds={orderedEstimateIds}
+                        catalogMap={catalogMap}
                         isCreateOrderPending={createOrder.isPending}
                         creatingEstimateId={creatingEstimateId}
                         duplicatingEstimateId={duplicatingEstimateId}
                         downloadingEstimateId={downloadingEstimateId}
+                        deletingEstimateId={deletingEstimateId}
+                        pendingStatus={pendingStatuses[estimate.id]}
+                        isUpdatingStatus={updatingStatusId === estimate.id}
                         expandedEstimateId={expandedEstimateId}
+                        isDetailsExpanded={Boolean(expandedDetails[estimate.id])}
                         setExpandedEstimateId={setExpandedEstimateId}
+                        onToggleDetails={handleToggleDetails}
+                        onStatusChange={handleStatusChange}
+                        onStatusValidate={handleStatusValidate}
                         handleCreateOrder={handleCreateOrder}
                         handleDuplicateEstimate={handleDuplicateEstimate}
+                        handleDeleteEstimate={handleDeleteEstimate}
+                        handleDownloadPdf={handleDownloadPdf}
+                        navigate={navigate}
+                      />
+                    ))}
+                  </div>
+                )}
+              </Section>
+
+              <Section
+                title="Devis a relancer"
+                count={followUpEstimates.length}
+                isOpen={showFollowUp}
+                onToggle={() => setShowFollowUp((prev) => !prev)}
+                tone="muted"
+              >
+                {followUpEstimates.length === 0 ? (
+                  <p>Aucun devis a relancer.</p>
+                ) : (
+                  <div style={{ display: 'grid', gap: 16 }}>
+                    {followUpEstimates.map((estimate) => (
+                      <EstimateCard
+                        key={estimate.id}
+                        estimate={estimate}
+                        organizationName={organizationMap.get(estimate.organizationId) ?? ''}
+                        focusId={focusId}
+                        orderedEstimateIds={orderedEstimateIds}
+                        catalogMap={catalogMap}
+                        isCreateOrderPending={createOrder.isPending}
+                        creatingEstimateId={creatingEstimateId}
+                        duplicatingEstimateId={duplicatingEstimateId}
+                        downloadingEstimateId={downloadingEstimateId}
+                        deletingEstimateId={deletingEstimateId}
+                        pendingStatus={pendingStatuses[estimate.id]}
+                        isUpdatingStatus={updatingStatusId === estimate.id}
+                        expandedEstimateId={expandedEstimateId}
+                        isDetailsExpanded={Boolean(expandedDetails[estimate.id])}
+                        setExpandedEstimateId={setExpandedEstimateId}
+                        onToggleDetails={handleToggleDetails}
+                        onStatusChange={handleStatusChange}
+                        onStatusValidate={handleStatusValidate}
+                        handleCreateOrder={handleCreateOrder}
+                        handleDuplicateEstimate={handleDuplicateEstimate}
+                        handleDeleteEstimate={handleDeleteEstimate}
                         handleDownloadPdf={handleDownloadPdf}
                         navigate={navigate}
                       />
@@ -573,14 +694,23 @@ export function EstimatesPage() {
                         organizationName={organizationMap.get(estimate.organizationId) ?? ''}
                         focusId={focusId}
                         orderedEstimateIds={orderedEstimateIds}
+                        catalogMap={catalogMap}
                         isCreateOrderPending={createOrder.isPending}
                         creatingEstimateId={creatingEstimateId}
                         duplicatingEstimateId={duplicatingEstimateId}
                         downloadingEstimateId={downloadingEstimateId}
+                        deletingEstimateId={deletingEstimateId}
+                        pendingStatus={pendingStatuses[estimate.id]}
+                        isUpdatingStatus={updatingStatusId === estimate.id}
                         expandedEstimateId={expandedEstimateId}
+                        isDetailsExpanded={Boolean(expandedDetails[estimate.id])}
                         setExpandedEstimateId={setExpandedEstimateId}
+                        onToggleDetails={handleToggleDetails}
+                        onStatusChange={handleStatusChange}
+                        onStatusValidate={handleStatusValidate}
                         handleCreateOrder={handleCreateOrder}
                         handleDuplicateEstimate={handleDuplicateEstimate}
+                        handleDeleteEstimate={handleDeleteEstimate}
                         handleDownloadPdf={handleDownloadPdf}
                         navigate={navigate}
                       />
@@ -607,14 +737,23 @@ export function EstimatesPage() {
                         organizationName={organizationMap.get(estimate.organizationId) ?? ''}
                         focusId={focusId}
                         orderedEstimateIds={orderedEstimateIds}
+                        catalogMap={catalogMap}
                         isCreateOrderPending={createOrder.isPending}
                         creatingEstimateId={creatingEstimateId}
                         duplicatingEstimateId={duplicatingEstimateId}
                         downloadingEstimateId={downloadingEstimateId}
+                        deletingEstimateId={deletingEstimateId}
+                        pendingStatus={pendingStatuses[estimate.id]}
+                        isUpdatingStatus={updatingStatusId === estimate.id}
                         expandedEstimateId={expandedEstimateId}
+                        isDetailsExpanded={Boolean(expandedDetails[estimate.id])}
                         setExpandedEstimateId={setExpandedEstimateId}
+                        onToggleDetails={handleToggleDetails}
+                        onStatusChange={handleStatusChange}
+                        onStatusValidate={handleStatusValidate}
                         handleCreateOrder={handleCreateOrder}
                         handleDuplicateEstimate={handleDuplicateEstimate}
+                        handleDeleteEstimate={handleDeleteEstimate}
                         handleDownloadPdf={handleDownloadPdf}
                         navigate={navigate}
                       />
@@ -635,21 +774,30 @@ export function EstimatesPage() {
                   ) : (
                     <div style={{ display: 'grid', gap: 16 }}>
                       {archivedEstimates.map((estimate) => (
-                        <EstimateCard
-                          key={estimate.id}
-                          estimate={estimate}
-                          organizationName={organizationMap.get(estimate.organizationId) ?? ''}
-                          focusId={focusId}
-                          orderedEstimateIds={orderedEstimateIds}
-                          isCreateOrderPending={createOrder.isPending}
-                          creatingEstimateId={creatingEstimateId}
-                          duplicatingEstimateId={duplicatingEstimateId}
-                          downloadingEstimateId={downloadingEstimateId}
-                          expandedEstimateId={expandedEstimateId}
-                          setExpandedEstimateId={setExpandedEstimateId}
-                          handleCreateOrder={handleCreateOrder}
-                          handleDuplicateEstimate={handleDuplicateEstimate}
-                          handleDownloadPdf={handleDownloadPdf}
+                      <EstimateCard
+                        key={estimate.id}
+                        estimate={estimate}
+                        organizationName={organizationMap.get(estimate.organizationId) ?? ''}
+                        focusId={focusId}
+                        orderedEstimateIds={orderedEstimateIds}
+                        catalogMap={catalogMap}
+                        isCreateOrderPending={createOrder.isPending}
+                        creatingEstimateId={creatingEstimateId}
+                        duplicatingEstimateId={duplicatingEstimateId}
+                        downloadingEstimateId={downloadingEstimateId}
+                        deletingEstimateId={deletingEstimateId}
+                        pendingStatus={pendingStatuses[estimate.id]}
+                        isUpdatingStatus={updatingStatusId === estimate.id}
+                        expandedEstimateId={expandedEstimateId}
+                        isDetailsExpanded={Boolean(expandedDetails[estimate.id])}
+                        setExpandedEstimateId={setExpandedEstimateId}
+                        onToggleDetails={handleToggleDetails}
+                        onStatusChange={handleStatusChange}
+                        onStatusValidate={handleStatusValidate}
+                        handleCreateOrder={handleCreateOrder}
+                        handleDuplicateEstimate={handleDuplicateEstimate}
+                        handleDeleteEstimate={handleDeleteEstimate}
+                        handleDownloadPdf={handleDownloadPdf}
                           navigate={navigate}
                         />
                       ))}
@@ -685,6 +833,18 @@ const ctaButtonStyle: React.CSSProperties = {
   cursor: 'pointer',
 };
 
+const primaryActionStyle: React.CSSProperties = {
+  background: '#0ea5e9',
+  color: '#fff',
+  border: '1px solid #0ea5e9',
+  padding: '6px 12px',
+  fontWeight: 700,
+  fontSize: 13,
+  borderRadius: 10,
+  boxShadow: '0 4px 10px rgba(14, 165, 233, 0.2)',
+  cursor: 'pointer',
+};
+
 const estimateCardStyle: React.CSSProperties = {
   padding: 20,
   borderRadius: 12,
@@ -714,6 +874,29 @@ const historyCellStyle: React.CSSProperties = {
   borderBottom: '1px solid #e2e8f0',
   textAlign: 'left',
   fontSize: 12,
+};
+
+const actionsRowStyle: React.CSSProperties = {
+  display: 'flex',
+  gap: 12,
+  flexWrap: 'wrap',
+  marginTop: 8,
+  alignItems: 'center',
+};
+
+const actionsGroupStyle: React.CSSProperties = {
+  display: 'flex',
+  gap: 8,
+  flexWrap: 'wrap',
+  alignItems: 'center',
+};
+
+const actionsRightStyle: React.CSSProperties = {
+  display: 'flex',
+  gap: 8,
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  marginLeft: 'auto',
 };
 
 const filterPanelStyle: React.CSSProperties = {
@@ -783,14 +966,23 @@ type EstimateCardProps = {
   organizationName?: string;
   focusId: string;
   orderedEstimateIds: Set<string>;
+  catalogMap: Map<string, CatalogItem>;
   isCreateOrderPending: boolean;
   creatingEstimateId: string | null;
   duplicatingEstimateId: string | null;
   downloadingEstimateId: string | null;
+  deletingEstimateId: string | null;
+  pendingStatus?: string;
+  isUpdatingStatus: boolean;
   expandedEstimateId: string | null;
+  isDetailsExpanded: boolean;
   setExpandedEstimateId: (value: string | null) => void;
+  onToggleDetails: (estimateId: string) => void;
+  onStatusChange: (estimate: Estimate, status: string) => void;
+  onStatusValidate: (estimate: Estimate) => void;
   handleCreateOrder: (estimateId: string) => Promise<void>;
   handleDuplicateEstimate: (estimateId: string) => Promise<void>;
+  handleDeleteEstimate: (estimateId: string) => Promise<void>;
   handleDownloadPdf: (estimate: Estimate) => Promise<void>;
   navigate: ReturnType<typeof useNavigate>;
 };
@@ -800,14 +992,23 @@ function EstimateCard({
   organizationName,
   focusId,
   orderedEstimateIds,
+  catalogMap,
   isCreateOrderPending,
   creatingEstimateId,
   duplicatingEstimateId,
   downloadingEstimateId,
+  deletingEstimateId,
+  pendingStatus,
+  isUpdatingStatus,
   expandedEstimateId,
+  isDetailsExpanded,
   setExpandedEstimateId,
+  onToggleDetails,
+  onStatusChange,
+  onStatusValidate,
   handleCreateOrder,
   handleDuplicateEstimate,
+  handleDeleteEstimate,
   handleDownloadPdf,
   navigate,
 }: EstimateCardProps) {
@@ -817,8 +1018,17 @@ function EstimateCard({
   const isCreating = isCreateOrderPending && creatingEstimateId === estimate.id;
   const isDuplicating = duplicatingEstimateId === estimate.id;
   const isDownloading = downloadingEstimateId === estimate.id;
+  const isDeleting = deletingEstimateId === estimate.id;
   const cardVariant = getCardVariant(estimate.status, hasOrder);
   const isFocused = estimate.id === focusId;
+  const hasSubcontractAmount = estimate.subcontractAmount > 0;
+  const subcontractDisplay = hasSubcontractAmount
+    ? `${estimate.subcontractAmount.toFixed(2)} EUR`
+    : null;
+  const currentStatus = pendingStatus ?? estimate.status;
+  const hasPendingStatus = pendingStatus !== undefined && pendingStatus !== estimate.status;
+  const isStatusLocked = hasOrder;
+  const detailToggleLabel = isDetailsExpanded ? 'Masquer details' : 'Afficher details';
 
   return (
     <article
@@ -835,89 +1045,187 @@ function EstimateCard({
             <p style={{ margin: '2px 0 0', color: '#64748b', fontSize: 12 }}>{organizationName}</p>
           ) : null}
           <p style={{ margin: 0 }}>{estimate.title}</p>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 2, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 12, color: '#64748b' }}>Statut</span>
-            <span style={getStatusBadgeStyle(estimate.status)}>
-              {getStatusLabel(estimate.status)}
-            </span>
+            <select
+              value={currentStatus}
+              onChange={(event) => onStatusChange(estimate, event.target.value)}
+              disabled={isStatusLocked || isUpdatingStatus}
+            >
+              {ESTIMATE_STATUS_OPTIONS.map((status) => (
+                <option key={status.value} value={status.value}>
+                  {status.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => onStatusValidate(estimate)}
+              disabled={isStatusLocked || isUpdatingStatus || !hasPendingStatus}
+            >
+              Valider
+            </button>
             {hasOrder ? <span style={orderBadgeStyle}>Commande creee</span> : null}
           </div>
         </div>
         <div style={{ textAlign: 'right' }}>
           <p style={{ margin: 0, fontWeight: 600 }}>{estimate.totalHT.toFixed(2)} EUR HT</p>
+          {subcontractDisplay ? (
+            <p style={{ margin: '4px 0 0', fontSize: 12, fontWeight: 600, color: '#64748b' }}>
+              Sous-traitance : {subcontractDisplay}
+            </p>
+          ) : null}
           <small>v{estimate.version}</small>
         </div>
       </header>
       {hasOrder ? (
         <>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-            <button
-              type="button"
-              onClick={() => handleDuplicateEstimate(estimate.id)}
-              disabled={isDuplicating}
-            >
-              {isDuplicating ? 'Duplication...' : 'Dupliquer devis'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDownloadPdf(estimate)}
-              disabled={isDownloading}
-            >
-              {isDownloading ? 'Export...' : 'Exporter PDF'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setExpandedEstimateId(isExpanded ? null : estimate.id)}
-            >
-              {isExpanded ? 'Masquer versions' : 'Voir versions'}
-            </button>
+          <div style={actionsRowStyle}>
+            <div style={actionsGroupStyle}>
+              <button type="button" onClick={() => onToggleDetails(estimate.id)}>
+                {detailToggleLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpandedEstimateId(isExpanded ? null : estimate.id)}
+              >
+                {isExpanded ? 'Masquer versions' : 'Voir versions'}
+              </button>
+            </div>
+            <div style={actionsRightStyle}>
+              <button
+                type="button"
+                onClick={() => handleDownloadPdf(estimate)}
+                disabled={isDownloading}
+                style={primaryActionStyle}
+              >
+                {isDownloading ? 'Export...' : 'Exporter PDF'}
+              </button>
+            </div>
           </div>
+          {isDetailsExpanded ? (
+            <ul style={{ margin: '8px 0 0', paddingLeft: 18, display: 'grid', gap: 6 }}>
+              {estimate.lines.map((line) => {
+                const lineDescription =
+                  line.description ??
+                  (line.catalogItemId ? catalogMap.get(line.catalogItemId)?.description : undefined);
+                return (
+                  <li key={line.id} style={{ listStyle: 'disc' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                      <div style={{ minWidth: 200 }}>
+                        <strong>{line.label}</strong>
+                        {lineDescription ? (
+                          <div style={{ whiteSpace: 'pre-line', color: '#64748b', fontSize: 12 }}>
+                            {lineDescription}
+                          </div>
+                        ) : null}
+                      </div>
+                      <span style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>
+                        {line.hidePrice ? '' : `${line.total.toFixed(2)} EUR`}
+                      </span>
+                    </div>
+                  </li>
+                );
+              })}
+              {subcontractDisplay ? (
+                <li style={{ listStyle: 'none' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: 200, fontSize: 12, fontWeight: 600, color: '#64748b' }}>
+                      Sous-traitance :
+                    </div>
+                    <span style={{ whiteSpace: 'nowrap', fontSize: 12, fontWeight: 600, color: '#64748b' }}>
+                      {subcontractDisplay}
+                    </span>
+                  </div>
+                </li>
+              ) : null}
+            </ul>
+          ) : null}
         </>
       ) : (
         <>
-          <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
-            {estimate.lines.map((line) => (
-              <li key={line.id}>
-                {line.label} - {line.quantity} {line.unit} x {line.unitPrice.toFixed(2)} EUR ={' '}
-                {line.total.toFixed(2)} EUR
-              </li>
-            ))}
-          </ul>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-            <button
-              type="button"
-              onClick={() => handleCreateOrder(estimate.id)}
-              disabled={hasOrder || isCreating}
-            >
-              {isCreating ? 'Conversion...' : 'Convertir en commande'}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate(`/estimates/${estimate.id}/edit`)}
-              disabled={hasOrder}
-            >
-              {hasOrder ? 'Modifier (verrouille)' : 'Modifier'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDownloadPdf(estimate)}
-              disabled={isDownloading}
-            >
-              {isDownloading ? 'Export...' : 'Exporter PDF'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDuplicateEstimate(estimate.id)}
-              disabled={isDuplicating}
-            >
-              {isDuplicating ? 'Duplication...' : 'Dupliquer devis'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setExpandedEstimateId(isExpanded ? null : estimate.id)}
-            >
-              {isExpanded ? 'Masquer versions' : 'Voir versions'}
-            </button>
+          {isDetailsExpanded ? (
+            <ul style={{ margin: '8px 0 0', paddingLeft: 18, display: 'grid', gap: 6 }}>
+              {estimate.lines.map((line) => {
+                const lineDescription =
+                  line.description ??
+                  (line.catalogItemId ? catalogMap.get(line.catalogItemId)?.description : undefined);
+                return (
+                  <li key={line.id} style={{ listStyle: 'disc' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                      <div style={{ minWidth: 200 }}>
+                        <strong>{line.label}</strong>
+                        {lineDescription ? (
+                          <div style={{ whiteSpace: 'pre-line', color: '#64748b', fontSize: 12 }}>
+                            {lineDescription}
+                          </div>
+                        ) : null}
+                      </div>
+                      <span style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>
+                        {line.hidePrice ? '' : `${line.total.toFixed(2)} EUR`}
+                      </span>
+                    </div>
+                  </li>
+                );
+              })}
+              {subcontractDisplay ? (
+                <li style={{ listStyle: 'none' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: 200, fontSize: 12, fontWeight: 600, color: '#64748b' }}>
+                      Sous-traitance :
+                    </div>
+                    <span style={{ whiteSpace: 'nowrap', fontSize: 12, fontWeight: 600, color: '#64748b' }}>
+                      {subcontractDisplay}
+                    </span>
+                  </div>
+                </li>
+              ) : null}
+            </ul>
+          ) : null}
+          <div style={actionsRowStyle}>
+            <div style={actionsGroupStyle}>
+              <button type="button" onClick={() => onToggleDetails(estimate.id)}>
+                {detailToggleLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(`/estimates/${estimate.id}/edit`)}
+                disabled={hasOrder}
+              >
+                {hasOrder ? 'Modifier (verrouille)' : 'Modifier'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteEstimate(estimate.id)}
+                disabled={isDeleting}
+              >
+                {isDeleting ? 'Suppression...' : 'Supprimer'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpandedEstimateId(isExpanded ? null : estimate.id)}
+              >
+                {isExpanded ? 'Masquer versions' : 'Voir versions'}
+              </button>
+            </div>
+            <div style={actionsRightStyle}>
+              <button
+                type="button"
+                onClick={() => handleDownloadPdf(estimate)}
+                disabled={isDownloading}
+                style={primaryActionStyle}
+              >
+                {isDownloading ? 'Export...' : 'Exporter PDF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCreateOrder(estimate.id)}
+                disabled={hasOrder || isCreating}
+                style={primaryActionStyle}
+              >
+                {isCreating ? 'Conversion...' : 'Convertir en commande'}
+              </button>
+            </div>
           </div>
         </>
       )}

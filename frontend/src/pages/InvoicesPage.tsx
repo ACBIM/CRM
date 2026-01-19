@@ -17,7 +17,8 @@ const INVOICE_STATUS_OPTIONS = [
 const getInvoiceStatusLabel = (value: string) =>
   INVOICE_STATUS_OPTIONS.find((status) => status.value === value)?.label ?? value;
 
-const ACTIVE_INVOICE_STATUSES = new Set(['DRAFT', 'TO_SEND', 'REMIND', 'SENT']);
+const ACTIVE_INVOICE_STATUSES = new Set(['DRAFT', 'TO_SEND', 'SENT']);
+const DEFAULT_DUE_DAYS = 30;
 
 const formatHours = (minutes?: number | null) => {
   if (minutes === undefined || minutes === null) {
@@ -27,15 +28,98 @@ const formatHours = (minutes?: number | null) => {
   return hours.toFixed(2).replace(/\.00$/, '');
 };
 
+const formatDateInput = (value?: string | null) => {
+  if (!value) {
+    return '';
+  }
+  return value.slice(0, 10);
+};
+
+const parseDateInput = (value: string) => {
+  if (!value) {
+    return null;
+  }
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+const addDaysToDateInput = (value: string, days: number) => {
+  const date = parseDateInput(value);
+  if (!date) {
+    return '';
+  }
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return formatDateInput(next.toISOString());
+};
+
+const formatDateDisplay = (value?: string | null) => {
+  if (!value) {
+    return '-';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return '-';
+  }
+  return date.toLocaleDateString('fr-FR');
+};
+
+const getDueOffsetDays = (issueDate?: string | null, dueDate?: string | null) => {
+  if (issueDate && dueDate) {
+    const issue = new Date(issueDate);
+    const due = new Date(dueDate);
+    if (!Number.isNaN(issue.getTime()) && !Number.isNaN(due.getTime())) {
+      const diff = Math.round((due.getTime() - issue.getTime()) / (24 * 60 * 60 * 1000));
+      if (diff > 0) {
+        return diff;
+      }
+    }
+  }
+  return DEFAULT_DUE_DAYS;
+};
+
+const buildGroupMap = (invoices: Invoice[]) => {
+  const map = new Map<string, number>();
+  let groupIndex = 0;
+  invoices.forEach((invoice) => {
+    if (!map.has(invoice.orderId)) {
+      map.set(invoice.orderId, groupIndex);
+      groupIndex += 1;
+    }
+  });
+  return map;
+};
+
+const downloadBlob = (blob: Blob, filename: string) => {
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+};
+
 type InvoiceRowProps = {
   invoice: Invoice;
   organizationName?: string;
   isFocused: boolean;
   pendingStatus?: string;
   isUpdating: boolean;
+  isUpdatingDates: boolean;
+  isSavingComment: boolean;
+  isDeleting: boolean;
+  isDownloading: boolean;
   onStatusChange: (invoice: Invoice, status: string) => void;
   onValidateStatus: (invoice: Invoice) => void;
   onUnlockStatus: (invoice: Invoice) => void;
+  onCommentSave: (invoice: Invoice, comment: string) => void;
+  onDateSave: (invoice: Invoice, issueDate: string, dueDate: string) => Promise<boolean>;
+  onExportPdf: (invoice: Invoice) => void;
+  onDelete: (invoiceId: string) => void;
+  rowStyle?: React.CSSProperties;
+  detailRowStyle?: React.CSSProperties;
 };
 
 function InvoiceDetailsPanel({
@@ -45,6 +129,7 @@ function InvoiceDetailsPanel({
   details: InvoiceDetail;
   organizationName?: string;
 }) {
+  const isSituationInvoice = details.kind !== 'STANDARD';
   return (
     <div style={{ display: 'grid', gap: 12 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
@@ -73,6 +158,7 @@ function InvoiceDetailsPanel({
             <th style={detailCell}>Quantite</th>
             <th style={detailCell}>PU</th>
             <th style={detailCell}>Total</th>
+            {isSituationInvoice ? <th style={detailCell}>Facture</th> : null}
             <th style={detailCell}>Tache</th>
           </tr>
         </thead>
@@ -84,8 +170,18 @@ function InvoiceDetailsPanel({
               <td style={detailCell}>
                 {line.quantity} {line.unit}
               </td>
-              <td style={detailCell}>{line.unitPrice.toFixed(2)} EUR</td>
-              <td style={detailCell}>{line.total.toFixed(2)} EUR</td>
+              <td style={detailCell}>{line.hidePrice ? '' : `${line.unitPrice.toFixed(2)} EUR`}</td>
+              <td style={detailCell}>{line.hidePrice ? '' : `${line.total.toFixed(2)} EUR`}</td>
+              {isSituationInvoice ? (
+                <td style={detailCell}>
+                  {line.billedAmount !== undefined
+                    ? `${line.billedAmount.toFixed(2)} EUR`
+                    : '-'}
+                  {line.billedPercent !== undefined
+                    ? ` (${line.billedPercent.toFixed(2)}%)`
+                    : ''}
+                </td>
+              ) : null}
               <td style={detailCell}>
                 {line.task ? (
                   <div style={{ display: 'grid', gap: 4 }}>
@@ -114,11 +210,30 @@ function InvoiceRow({
   isFocused,
   pendingStatus,
   isUpdating,
+  isUpdatingDates,
+  isSavingComment,
+  isDeleting,
+  isDownloading,
   onStatusChange,
   onValidateStatus,
   onUnlockStatus,
+  onCommentSave,
+  onDateSave,
+  onExportPdf,
+  onDelete,
+  rowStyle,
+  detailRowStyle,
 }: InvoiceRowProps) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [commentDraft, setCommentDraft] = useState(invoice.comment ?? '');
+  const [isEditingDate, setIsEditingDate] = useState(false);
+  const baseIssueDate = formatDateInput(invoice.issueDate ?? invoice.createdAt);
+  const dueOffsetDays = getDueOffsetDays(invoice.issueDate ?? invoice.createdAt, invoice.dueDate ?? null);
+  const baseDueDate =
+    formatDateInput(invoice.dueDate) ||
+    (baseIssueDate ? addDaysToDateInput(baseIssueDate, dueOffsetDays) : '');
+  const [issueDateDraft, setIssueDateDraft] = useState(baseIssueDate);
+  const [dueDateDraft, setDueDateDraft] = useState(baseDueDate);
   const { data: details, isLoading: isDetailsLoading } = useQuery({
     queryKey: ['invoice-details', invoice.id],
     queryFn: () => ApiClient.getInvoiceDetails(invoice.id),
@@ -127,6 +242,9 @@ function InvoiceRow({
   const currentStatus = pendingStatus ?? invoice.status;
   const hasPendingChange = pendingStatus !== undefined && pendingStatus !== invoice.status;
   const isLocked = invoice.statusLocked;
+  const trimmedDraft = commentDraft.trim();
+  const savedComment = (invoice.comment ?? '').trim();
+  const hasCommentChange = trimmedDraft !== savedComment;
 
   useEffect(() => {
     if (isFocused) {
@@ -134,10 +252,78 @@ function InvoiceRow({
     }
   }, [isFocused]);
 
+  useEffect(() => {
+    setCommentDraft(invoice.comment ?? '');
+  }, [invoice.comment]);
+
+  useEffect(() => {
+    if (!isEditingDate) {
+      setIssueDateDraft(baseIssueDate);
+      setDueDateDraft(baseDueDate);
+    }
+  }, [baseIssueDate, baseDueDate, isEditingDate]);
+
+  const handleIssueDateChange = (value: string) => {
+    setIssueDateDraft(value);
+    if (value) {
+      setDueDateDraft(addDaysToDateInput(value, dueOffsetDays));
+    } else {
+      setDueDateDraft('');
+    }
+  };
+
+  const appliedRowStyle = isFocused
+    ? { ...(rowStyle ?? {}), ...focusedRowStyle }
+    : rowStyle;
+  const appliedDetailStyle = detailRowStyle
+    ? { ...detailPanelCell, ...detailRowStyle }
+    : detailPanelCell;
+  const hasDateChange = issueDateDraft !== baseIssueDate || dueDateDraft !== baseDueDate;
+  const canSaveDate =
+    Boolean(issueDateDraft) &&
+    Boolean(dueDateDraft) &&
+    hasDateChange &&
+    !isLocked &&
+    !isUpdatingDates;
+
+  const handleDateSave = async () => {
+    if (!issueDateDraft || !dueDateDraft || isLocked) {
+      return;
+    }
+    const success = await onDateSave(invoice, issueDateDraft, dueDateDraft);
+    if (success) {
+      setIsEditingDate(false);
+    }
+  };
+
   return (
     <Fragment>
-      <tr style={isFocused ? focusedRowStyle : undefined}>
-        <td style={cell}>{invoice.reference}</td>
+      <tr style={appliedRowStyle}>
+        <td style={cell}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>{invoice.reference}</span>
+            {invoice.kind !== 'STANDARD' ? (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  padding: '2px 6px',
+                  borderRadius: 999,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  background: '#e0f2fe',
+                  color: '#0f766e',
+                }}
+              >
+                {invoice.kind === 'SOLDE'
+                  ? 'Solde'
+                  : invoice.situationIndex
+                    ? `S${invoice.situationIndex}`
+                    : 'Situation'}
+              </span>
+            ) : null}
+          </div>
+        </td>
         <td style={cell}>{organizationName || '-'}</td>
         <td style={cell}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -166,24 +352,108 @@ function InvoiceRow({
               </button>
             )}
           </div>
+          <div style={dateBlockStyle}>
+            {isEditingDate ? (
+              <>
+                <label style={dateLabelStyle}>
+                  Date facture
+                  <input
+                    type="date"
+                    value={issueDateDraft}
+                    onChange={(event) => handleIssueDateChange(event.target.value)}
+                    disabled={isLocked || isUpdatingDates}
+                  />
+                </label>
+                <label style={dateLabelStyle}>
+                  Echeance
+                  <input
+                    type="date"
+                    value={dueDateDraft}
+                    onChange={(event) => setDueDateDraft(event.target.value)}
+                    disabled={isLocked || isUpdatingDates}
+                  />
+                </label>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" onClick={handleDateSave} disabled={!canSaveDate}>
+                    {isUpdatingDates ? 'Validation...' : 'Valider date'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingDate(false)}
+                    disabled={isUpdatingDates}
+                  >
+                    Annuler
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <span>Date facture: {formatDateDisplay(baseIssueDate)}</span>
+                <span>Echeance: {formatDateDisplay(baseDueDate)}</span>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingDate(true)}
+                  disabled={isLocked || isUpdatingDates}
+                >
+                  Modifier date
+                </button>
+              </>
+            )}
+          </div>
         </td>
+        <td style={cell}>{invoice.amountHT.toFixed(2)} EUR</td>
         <td style={cell}>{invoice.amountTTC.toFixed(2)} EUR</td>
         <td style={cell}>
-          <button type="button" onClick={() => setIsExpanded((prev) => !prev)}>
-            {isExpanded ? 'Replier' : 'Deplier'}
-          </button>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <button type="button" onClick={() => setIsExpanded((prev) => !prev)}>
+              {isExpanded ? 'Replier' : 'Deplier'}
+            </button>
+            <button type="button" onClick={() => onDelete(invoice.id)} disabled={isDeleting}>
+              {isDeleting ? 'Suppression...' : 'Supprimer'}
+            </button>
+            <button
+              type="button"
+              style={primaryButtonStyle}
+              onClick={() => onExportPdf(invoice)}
+              disabled={isDownloading}
+            >
+              {isDownloading ? 'Export...' : 'Exporter PDF'}
+            </button>
+          </div>
         </td>
       </tr>
       {isExpanded ? (
         <tr>
-          <td style={{ ...detailPanelCell, borderBottom: '1px solid #e2e8f0' }} colSpan={5}>
-            {isDetailsLoading ? (
-              <p>Chargement du detail...</p>
-            ) : details ? (
-              <InvoiceDetailsPanel details={details} organizationName={organizationName} />
-            ) : (
-              <p>Aucun detail disponible.</p>
-            )}
+          <td style={{ ...appliedDetailStyle, borderBottom: '1px solid #e2e8f0' }} colSpan={6}>
+            <div style={{ display: 'grid', gap: 12 }}>
+              <div style={commentCardStyle}>
+                <label style={{ display: 'grid', gap: 6 }}>
+                  Commentaire interne
+                  <textarea
+                    rows={3}
+                    value={commentDraft}
+                    onChange={(event) => setCommentDraft(event.target.value)}
+                    placeholder="Ajouter un commentaire..."
+                  />
+                </label>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => onCommentSave(invoice, commentDraft)}
+                    disabled={!hasCommentChange || isSavingComment}
+                  >
+                    {isSavingComment ? 'Enregistrement...' : 'Enregistrer'}
+                  </button>
+                </div>
+              </div>
+              {isDetailsLoading ? (
+                <p>Chargement du detail...</p>
+              ) : details ? (
+                <InvoiceDetailsPanel details={details} organizationName={organizationName} />
+              ) : (
+                <p>Aucun detail disponible.</p>
+              )}
+            </div>
           </td>
         </tr>
       ) : null}
@@ -194,8 +464,14 @@ function InvoiceRow({
 export function InvoicesPage() {
   const queryClient = useQueryClient();
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [updatingCommentId, setUpdatingCommentId] = useState<string | null>(null);
+  const [updatingDateId, setUpdatingDateId] = useState<string | null>(null);
+  const [deletingInvoiceId, setDeletingInvoiceId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [pendingStatuses, setPendingStatuses] = useState<Record<string, string>>({});
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [dateError, setDateError] = useState<string | null>(null);
   const [searchParams] = useSearchParams();
   const focusId = searchParams.get('focus') ?? '';
   const showArchivedDefault = searchParams.get('archives') === '1';
@@ -238,6 +514,23 @@ export function InvoicesPage() {
   });
   const unlockInvoice = useMutation({
     mutationFn: (id: string) => ApiClient.unlockInvoiceStatus(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['invoices'] }),
+  });
+  const deleteInvoice = useMutation({
+    mutationFn: (id: string) => ApiClient.deleteInvoice(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['orders'] });
+    },
+  });
+  const updateInvoiceComment = useMutation({
+    mutationFn: (payload: { id: string; comment: string | null }) =>
+      ApiClient.updateInvoice(payload.id, { comment: payload.comment }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['invoices'] }),
+  });
+  const updateInvoiceDates = useMutation({
+    mutationFn: (payload: { id: string; issueDate: string; dueDate: string }) =>
+      ApiClient.updateInvoice(payload.id, { issueDate: payload.issueDate, dueDate: payload.dueDate }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['invoices'] }),
   });
 
@@ -295,6 +588,71 @@ export function InvoicesPage() {
       setStatusError('Deblocage du statut impossible.');
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const handleCommentSave = async (invoice: Invoice, comment: string) => {
+    setCommentError(null);
+    setUpdatingCommentId(invoice.id);
+    const trimmed = comment.trim();
+    const payloadComment = trimmed ? trimmed : null;
+    try {
+      await updateInvoiceComment.mutateAsync({ id: invoice.id, comment: payloadComment });
+    } catch {
+      setCommentError('Mise a jour du commentaire impossible.');
+    } finally {
+      setUpdatingCommentId(null);
+    }
+  };
+
+  const handleDateSave = async (invoice: Invoice, issueDate: string, dueDate: string) => {
+    if (invoice.statusLocked) {
+      return false;
+    }
+    if (!issueDate || !dueDate) {
+      setDateError('Les dates sont obligatoires.');
+      return false;
+    }
+    setDateError(null);
+    setUpdatingDateId(invoice.id);
+    try {
+      await updateInvoiceDates.mutateAsync({ id: invoice.id, issueDate, dueDate });
+      return true;
+    } catch {
+      setDateError('Mise a jour des dates impossible.');
+      return false;
+    } finally {
+      setUpdatingDateId(null);
+    }
+  };
+
+  const handleExportPdf = async (invoice: Invoice) => {
+    setDownloadingId(invoice.id);
+    try {
+      const blob = await ApiClient.getInvoicePdf(invoice.id);
+      downloadBlob(blob, `facture-${invoice.reference}.pdf`);
+    } catch {
+      window.alert('Export PDF impossible.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleDeleteInvoice = async (invoiceId: string) => {
+    const confirmed = window.confirm(
+      'Supprimer cette facture ? La commande repassera en commande.',
+    );
+    if (!confirmed) {
+      return;
+    }
+    setStatusError(null);
+    setDeletingInvoiceId(invoiceId);
+    try {
+      await deleteInvoice.mutateAsync(invoiceId);
+    } catch {
+      setStatusError('Suppression impossible.');
+    } finally {
+      setDeletingInvoiceId(null);
     }
   };
 
@@ -381,28 +739,80 @@ export function InvoicesPage() {
     sortBy,
   ]);
 
-  const activeInvoices = useMemo(
+  const remindInvoices = useMemo(
+    () => filteredInvoices.filter((invoice) => invoice.status === 'REMIND'),
+    [filteredInvoices],
+  );
+  const remindSituationInvoices = useMemo(
+    () => remindInvoices.filter((invoice) => invoice.kind !== 'STANDARD'),
+    [remindInvoices],
+  );
+  const remindSituationGroupMap = useMemo(
+    () => buildGroupMap(remindSituationInvoices),
+    [remindSituationInvoices],
+  );
+  const remindStandardInvoices = useMemo(
+    () =>
+      remindInvoices.filter(
+        (invoice) => invoice.kind === 'STANDARD' && !invoice.archivedAt,
+      ),
+    [remindInvoices],
+  );
+  const remindStandardGroupMap = useMemo(
+    () => buildGroupMap(remindStandardInvoices),
+    [remindStandardInvoices],
+  );
+  const situationInvoices = useMemo(
     () =>
       filteredInvoices.filter(
-        (invoice) => !invoice.archivedAt && ACTIVE_INVOICE_STATUSES.has(invoice.status),
+        (invoice) => invoice.kind !== 'STANDARD' && invoice.status !== 'REMIND',
       ),
     [filteredInvoices],
   );
+  const situationGroupMap = useMemo(() => buildGroupMap(situationInvoices), [situationInvoices]);
+  const activeInvoices = useMemo(
+    () =>
+      filteredInvoices.filter(
+        (invoice) =>
+          invoice.kind === 'STANDARD' &&
+          !invoice.archivedAt &&
+          ACTIVE_INVOICE_STATUSES.has(invoice.status),
+      ),
+    [filteredInvoices],
+  );
+  const activeGroupMap = useMemo(() => buildGroupMap(activeInvoices), [activeInvoices]);
   const paidInvoices = useMemo(
-    () => filteredInvoices.filter((invoice) => !invoice.archivedAt && invoice.status === 'PAID'),
+    () =>
+      filteredInvoices.filter(
+        (invoice) => invoice.kind === 'STANDARD' && !invoice.archivedAt && invoice.status === 'PAID',
+      ),
     [filteredInvoices],
   );
+  const paidGroupMap = useMemo(() => buildGroupMap(paidInvoices), [paidInvoices]);
   const archivedInvoices = useMemo(
-    () => filteredInvoices.filter((invoice) => Boolean(invoice.archivedAt)),
+    () => filteredInvoices.filter((invoice) => invoice.kind === 'STANDARD' && Boolean(invoice.archivedAt)),
     [filteredInvoices],
   );
-  const [showActive, setShowActive] = useState(true);
+  const archivedGroupMap = useMemo(() => buildGroupMap(archivedInvoices), [archivedInvoices]);
+  const [showRemindSituation, setShowRemindSituation] = useState(false);
+  const [showRemindStandard, setShowRemindStandard] = useState(false);
+  const [showSituation, setShowSituation] = useState(false);
+  const [showActive, setShowActive] = useState(false);
   const [showPaid, setShowPaid] = useState(false);
-  const [showArchivedSection, setShowArchivedSection] = useState(showArchivedDefault);
+  const [showArchivedSection, setShowArchivedSection] = useState(false);
 
   useEffect(() => {
     if (!focusId) {
       return;
+    }
+    if (remindSituationInvoices.some((invoice) => invoice.id === focusId)) {
+      setShowRemindSituation(true);
+    }
+    if (remindStandardInvoices.some((invoice) => invoice.id === focusId)) {
+      setShowRemindStandard(true);
+    }
+    if (situationInvoices.some((invoice) => invoice.id === focusId)) {
+      setShowSituation(true);
     }
     if (activeInvoices.some((invoice) => invoice.id === focusId)) {
       setShowActive(true);
@@ -413,7 +823,15 @@ export function InvoicesPage() {
     if (archivedInvoices.some((invoice) => invoice.id === focusId)) {
       setShowArchivedSection(true);
     }
-  }, [focusId, activeInvoices, paidInvoices, archivedInvoices]);
+  }, [
+    focusId,
+    remindSituationInvoices,
+    remindStandardInvoices,
+    situationInvoices,
+    activeInvoices,
+    paidInvoices,
+    archivedInvoices,
+  ]);
 
   useEffect(() => {
     if (Object.keys(pendingStatuses).length > 0) {
@@ -439,6 +857,8 @@ export function InvoicesPage() {
     <section>
       <h2>Facturation</h2>
       {statusError ? <p style={{ color: '#b91c1c' }}>{statusError}</p> : null}
+      {commentError ? <p style={{ color: '#b91c1c' }}>{commentError}</p> : null}
+      {dateError ? <p style={{ color: '#b91c1c' }}>{dateError}</p> : null}
       <div style={filterPanelStyle}>
         <div style={filterRowStyle}>
           <label style={filterLabelStyle}>
@@ -525,6 +945,231 @@ export function InvoicesPage() {
       ) : (
         <div style={{ display: 'grid', gap: 16 }}>
           <Section
+            title="Factures de situation en relance"
+            count={remindSituationInvoices.length}
+            isOpen={showRemindSituation}
+            onToggle={() => setShowRemindSituation((prev) => !prev)}
+          >
+            {remindSituationInvoices.length === 0 ? (
+              <p>Aucune facture de situation en relance.</p>
+            ) : (
+              <table style={tableStyle}>
+                <thead>
+                  <tr>
+                    <th style={cell}>Reference</th>
+                    <th style={cell}>Organisation</th>
+                    <th style={cell}>Statut</th>
+                    <th style={cell}>Montant HT</th>
+                    <th style={cell}>Montant TTC</th>
+                    <th style={cell}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {remindSituationInvoices.map((invoice, index) => {
+                    const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
+                    const organizationId = estimateId
+                      ? estimateOrganizationMap.get(estimateId) ?? ''
+                      : '';
+                    const organizationName = organizationId
+                      ? organizationMap.get(organizationId) ?? ''
+                      : '';
+                    const groupIndex = remindSituationGroupMap.get(invoice.orderId) ?? 0;
+                    const isGroupStart =
+                      index === 0 ||
+                      remindSituationInvoices[index - 1].orderId !== invoice.orderId;
+                    const rowStyle = {
+                      background: groupIndex % 2 === 0 ? '#ffffff' : '#f8fafc',
+                      borderTop: isGroupStart ? '2px solid #cbd5f5' : undefined,
+                      boxShadow: 'inset 4px 0 0 #e2e8f0',
+                    } as React.CSSProperties;
+                    const detailRowStyle = {
+                      background: groupIndex % 2 === 0 ? '#f8fafc' : '#f1f5f9',
+                    } as React.CSSProperties;
+                    return (
+                      <InvoiceRow
+                        key={invoice.id}
+                        invoice={invoice}
+                        organizationName={organizationName}
+                        isFocused={invoice.id === focusId}
+                        pendingStatus={pendingStatuses[invoice.id]}
+                        isUpdating={
+                          (updateInvoice.isPending || unlockInvoice.isPending) &&
+                          updatingId === invoice.id
+                        }
+                        isUpdatingDates={
+                          updateInvoiceDates.isPending && updatingDateId === invoice.id
+                        }
+                        isSavingComment={
+                          updateInvoiceComment.isPending && updatingCommentId === invoice.id
+                        }
+                        isDeleting={deletingInvoiceId === invoice.id}
+                        isDownloading={downloadingId === invoice.id}
+                        onStatusChange={handleStatusChange}
+                        onValidateStatus={handleStatusValidate}
+                        onUnlockStatus={handleStatusUnlock}
+                        onCommentSave={handleCommentSave}
+                        onDateSave={handleDateSave}
+                        onExportPdf={handleExportPdf}
+                        onDelete={handleDeleteInvoice}
+                        rowStyle={rowStyle}
+                        detailRowStyle={detailRowStyle}
+                      />
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </Section>
+
+          <Section
+            title="Factures en relance"
+            count={remindStandardInvoices.length}
+            isOpen={showRemindStandard}
+            onToggle={() => setShowRemindStandard((prev) => !prev)}
+          >
+            {remindStandardInvoices.length === 0 ? (
+              <p>Aucune facture en relance.</p>
+            ) : (
+              <table style={tableStyle}>
+                <thead>
+                  <tr>
+                    <th style={cell}>Reference</th>
+                    <th style={cell}>Organisation</th>
+                    <th style={cell}>Statut</th>
+                    <th style={cell}>Montant HT</th>
+                    <th style={cell}>Montant TTC</th>
+                    <th style={cell}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {remindStandardInvoices.map((invoice, index) => {
+                    const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
+                    const organizationId = estimateId
+                      ? estimateOrganizationMap.get(estimateId) ?? ''
+                      : '';
+                    const organizationName = organizationId
+                      ? organizationMap.get(organizationId) ?? ''
+                      : '';
+                    const groupIndex = remindStandardGroupMap.get(invoice.orderId) ?? 0;
+                    const isGroupStart =
+                      index === 0 ||
+                      remindStandardInvoices[index - 1].orderId !== invoice.orderId;
+                    const rowStyle = {
+                      background: groupIndex % 2 === 0 ? '#ffffff' : '#f8fafc',
+                      borderTop: isGroupStart ? '2px solid #cbd5f5' : undefined,
+                      boxShadow: 'inset 4px 0 0 #e2e8f0',
+                    } as React.CSSProperties;
+                    const detailRowStyle = {
+                      background: groupIndex % 2 === 0 ? '#f8fafc' : '#f1f5f9',
+                    } as React.CSSProperties;
+                    return (
+                      <InvoiceRow
+                        key={invoice.id}
+                        invoice={invoice}
+                        organizationName={organizationName}
+                        isFocused={invoice.id === focusId}
+                        pendingStatus={pendingStatuses[invoice.id]}
+                        isUpdating={
+                          (updateInvoice.isPending || unlockInvoice.isPending) &&
+                          updatingId === invoice.id
+                        }
+                        isUpdatingDates={
+                          updateInvoiceDates.isPending && updatingDateId === invoice.id
+                        }
+                        isSavingComment={
+                          updateInvoiceComment.isPending && updatingCommentId === invoice.id
+                        }
+                        isDeleting={deletingInvoiceId === invoice.id}
+                        isDownloading={downloadingId === invoice.id}
+                        onStatusChange={handleStatusChange}
+                        onValidateStatus={handleStatusValidate}
+                        onUnlockStatus={handleStatusUnlock}
+                        onCommentSave={handleCommentSave}
+                        onDateSave={handleDateSave}
+                        onExportPdf={handleExportPdf}
+                        onDelete={handleDeleteInvoice}
+                        rowStyle={rowStyle}
+                        detailRowStyle={detailRowStyle}
+                      />
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </Section>
+
+          <Section
+            title="Factures de situation"
+            count={situationInvoices.length}
+            isOpen={showSituation}
+            onToggle={() => setShowSituation((prev) => !prev)}
+          >
+            {situationInvoices.length === 0 ? (
+              <p>Aucune facture de situation.</p>
+            ) : (
+              <table style={tableStyle}>
+                <thead>
+                  <tr>
+                    <th style={cell}>Reference</th>
+                    <th style={cell}>Organisation</th>
+                    <th style={cell}>Statut</th>
+                    <th style={cell}>Montant HT</th>
+                    <th style={cell}>Montant TTC</th>
+                    <th style={cell}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {situationInvoices.map((invoice, index) => {
+                    const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
+                    const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
+                    const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    const groupIndex = situationGroupMap.get(invoice.orderId) ?? 0;
+                    const isGroupStart =
+                      index === 0 || situationInvoices[index - 1].orderId !== invoice.orderId;
+                    const rowStyle = {
+                      background: groupIndex % 2 === 0 ? '#ffffff' : '#f8fafc',
+                      borderTop: isGroupStart ? '2px solid #cbd5f5' : undefined,
+                      boxShadow: 'inset 4px 0 0 #e2e8f0',
+                    } as React.CSSProperties;
+                    const detailRowStyle = {
+                      background: groupIndex % 2 === 0 ? '#f8fafc' : '#f1f5f9',
+                    } as React.CSSProperties;
+                    return (
+                      <InvoiceRow
+                        key={invoice.id}
+                        invoice={invoice}
+                        organizationName={organizationName}
+                        isFocused={invoice.id === focusId}
+                        pendingStatus={pendingStatuses[invoice.id]}
+                        isUpdating={
+                          (updateInvoice.isPending || unlockInvoice.isPending) && updatingId === invoice.id
+                        }
+                        isUpdatingDates={
+                          updateInvoiceDates.isPending && updatingDateId === invoice.id
+                        }
+                        isSavingComment={
+                          updateInvoiceComment.isPending && updatingCommentId === invoice.id
+                        }
+                        isDeleting={deletingInvoiceId === invoice.id}
+                        isDownloading={downloadingId === invoice.id}
+                        onStatusChange={handleStatusChange}
+                        onValidateStatus={handleStatusValidate}
+                        onUnlockStatus={handleStatusUnlock}
+                        onCommentSave={handleCommentSave}
+                        onDateSave={handleDateSave}
+                        onExportPdf={handleExportPdf}
+                        onDelete={handleDeleteInvoice}
+                        rowStyle={rowStyle}
+                        detailRowStyle={detailRowStyle}
+                      />
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </Section>
+
+          <Section
             title="Factures actives"
             count={activeInvoices.length}
             isOpen={showActive}
@@ -539,15 +1184,27 @@ export function InvoicesPage() {
                     <th style={cell}>Reference</th>
                     <th style={cell}>Organisation</th>
                     <th style={cell}>Statut</th>
+                    <th style={cell}>Montant HT</th>
                     <th style={cell}>Montant TTC</th>
                     <th style={cell}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {activeInvoices.map((invoice) => {
+                  {activeInvoices.map((invoice, index) => {
                     const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
                     const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
                     const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    const groupIndex = activeGroupMap.get(invoice.orderId) ?? 0;
+                    const isGroupStart =
+                      index === 0 || activeInvoices[index - 1].orderId !== invoice.orderId;
+                    const rowStyle = {
+                      background: groupIndex % 2 === 0 ? '#ffffff' : '#f8fafc',
+                      borderTop: isGroupStart ? '2px solid #cbd5f5' : undefined,
+                      boxShadow: 'inset 4px 0 0 #e2e8f0',
+                    } as React.CSSProperties;
+                    const detailRowStyle = {
+                      background: groupIndex % 2 === 0 ? '#f8fafc' : '#f1f5f9',
+                    } as React.CSSProperties;
                     return (
                       <InvoiceRow
                         key={invoice.id}
@@ -558,9 +1215,23 @@ export function InvoicesPage() {
                         isUpdating={
                           (updateInvoice.isPending || unlockInvoice.isPending) && updatingId === invoice.id
                         }
+                        isUpdatingDates={
+                          updateInvoiceDates.isPending && updatingDateId === invoice.id
+                        }
+                        isSavingComment={
+                          updateInvoiceComment.isPending && updatingCommentId === invoice.id
+                        }
+                        isDeleting={deletingInvoiceId === invoice.id}
+                        isDownloading={downloadingId === invoice.id}
                         onStatusChange={handleStatusChange}
                         onValidateStatus={handleStatusValidate}
                         onUnlockStatus={handleStatusUnlock}
+                        onCommentSave={handleCommentSave}
+                        onDateSave={handleDateSave}
+                        onExportPdf={handleExportPdf}
+                        onDelete={handleDeleteInvoice}
+                        rowStyle={rowStyle}
+                        detailRowStyle={detailRowStyle}
                       />
                     );
                   })}
@@ -585,15 +1256,27 @@ export function InvoicesPage() {
                     <th style={cell}>Reference</th>
                     <th style={cell}>Organisation</th>
                     <th style={cell}>Statut</th>
+                    <th style={cell}>Montant HT</th>
                     <th style={cell}>Montant TTC</th>
                     <th style={cell}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {paidInvoices.map((invoice) => {
+                  {paidInvoices.map((invoice, index) => {
                     const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
                     const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
                     const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    const groupIndex = paidGroupMap.get(invoice.orderId) ?? 0;
+                    const isGroupStart =
+                      index === 0 || paidInvoices[index - 1].orderId !== invoice.orderId;
+                    const rowStyle = {
+                      background: groupIndex % 2 === 0 ? '#ffffff' : '#f8fafc',
+                      borderTop: isGroupStart ? '2px solid #cbd5f5' : undefined,
+                      boxShadow: 'inset 4px 0 0 #e2e8f0',
+                    } as React.CSSProperties;
+                    const detailRowStyle = {
+                      background: groupIndex % 2 === 0 ? '#f8fafc' : '#f1f5f9',
+                    } as React.CSSProperties;
                     return (
                       <InvoiceRow
                         key={invoice.id}
@@ -604,9 +1287,23 @@ export function InvoicesPage() {
                         isUpdating={
                           (updateInvoice.isPending || unlockInvoice.isPending) && updatingId === invoice.id
                         }
+                        isUpdatingDates={
+                          updateInvoiceDates.isPending && updatingDateId === invoice.id
+                        }
+                        isSavingComment={
+                          updateInvoiceComment.isPending && updatingCommentId === invoice.id
+                        }
+                        isDeleting={deletingInvoiceId === invoice.id}
+                        isDownloading={downloadingId === invoice.id}
                         onStatusChange={handleStatusChange}
                         onValidateStatus={handleStatusValidate}
                         onUnlockStatus={handleStatusUnlock}
+                        onCommentSave={handleCommentSave}
+                        onDateSave={handleDateSave}
+                        onExportPdf={handleExportPdf}
+                        onDelete={handleDeleteInvoice}
+                        rowStyle={rowStyle}
+                        detailRowStyle={detailRowStyle}
                       />
                     );
                   })}
@@ -631,15 +1328,28 @@ export function InvoicesPage() {
                       <th style={cell}>Reference</th>
                       <th style={cell}>Organisation</th>
                       <th style={cell}>Statut</th>
+                      <th style={cell}>Montant HT</th>
                       <th style={cell}>Montant TTC</th>
                       <th style={cell}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {archivedInvoices.map((invoice) => {
+                    {archivedInvoices.map((invoice, index) => {
                       const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
                       const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
                       const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                      const groupIndex = archivedGroupMap.get(invoice.orderId) ?? 0;
+                      const isGroupStart =
+                        index === 0 ||
+                        archivedInvoices[index - 1].orderId !== invoice.orderId;
+                      const rowStyle = {
+                        background: groupIndex % 2 === 0 ? '#ffffff' : '#f8fafc',
+                        borderTop: isGroupStart ? '2px solid #cbd5f5' : undefined,
+                        boxShadow: 'inset 4px 0 0 #e2e8f0',
+                      } as React.CSSProperties;
+                      const detailRowStyle = {
+                        background: groupIndex % 2 === 0 ? '#f8fafc' : '#f1f5f9',
+                      } as React.CSSProperties;
                       return (
                         <InvoiceRow
                           key={invoice.id}
@@ -648,11 +1358,26 @@ export function InvoicesPage() {
                           isFocused={invoice.id === focusId}
                           pendingStatus={pendingStatuses[invoice.id]}
                           isUpdating={
-                            (updateInvoice.isPending || unlockInvoice.isPending) && updatingId === invoice.id
+                            (updateInvoice.isPending || unlockInvoice.isPending) &&
+                            updatingId === invoice.id
                           }
+                          isUpdatingDates={
+                            updateInvoiceDates.isPending && updatingDateId === invoice.id
+                          }
+                          isSavingComment={
+                            updateInvoiceComment.isPending && updatingCommentId === invoice.id
+                          }
+                          isDeleting={deletingInvoiceId === invoice.id}
+                          isDownloading={downloadingId === invoice.id}
                           onStatusChange={handleStatusChange}
                           onValidateStatus={handleStatusValidate}
                           onUnlockStatus={handleStatusUnlock}
+                          onCommentSave={handleCommentSave}
+                          onDateSave={handleDateSave}
+                          onExportPdf={handleExportPdf}
+                          onDelete={handleDeleteInvoice}
+                          rowStyle={rowStyle}
+                          detailRowStyle={detailRowStyle}
                         />
                       );
                     })}
@@ -735,12 +1460,44 @@ const detailPanelCell: React.CSSProperties = {
   background: '#f8fafc',
 };
 
+const commentCardStyle: React.CSSProperties = {
+  background: '#fff',
+  borderRadius: 8,
+  border: '1px solid #e2e8f0',
+  padding: 12,
+  display: 'grid',
+  gap: 8,
+};
+
 const detailLabelStyle: React.CSSProperties = {
   margin: 0,
   color: '#64748b',
   fontSize: 12,
   fontWeight: 600,
   textTransform: 'uppercase',
+};
+
+const dateBlockStyle: React.CSSProperties = {
+  marginTop: 8,
+  display: 'grid',
+  gap: 6,
+  fontSize: 12,
+  color: '#475569',
+};
+
+const dateLabelStyle: React.CSSProperties = {
+  display: 'grid',
+  gap: 4,
+};
+
+const primaryButtonStyle: React.CSSProperties = {
+  background: '#0ea5e9',
+  color: '#fff',
+  border: '1px solid #0ea5e9',
+  padding: '6px 12px',
+  borderRadius: 8,
+  fontWeight: 700,
+  cursor: 'pointer',
 };
 
 const focusedRowStyle: React.CSSProperties = {

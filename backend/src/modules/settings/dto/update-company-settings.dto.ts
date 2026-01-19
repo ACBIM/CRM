@@ -1,4 +1,4 @@
-import { IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsDateString, IsInt, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 
 export class UpdateCompanySettingsDto {
   @IsOptional()
@@ -62,4 +62,23 @@ export class UpdateCompanySettingsDto {
   @IsInt()
   @Min(1)
   footerHeightMm?: number | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  estimateFollowUpDays?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  invoiceRemindDays?: number;
+
+  @IsOptional()
+  @IsDateString()
+  chargesDate?: string | null;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  chargesAmount?: number | null;
 }
