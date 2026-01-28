@@ -67,9 +67,10 @@ export class SettingsController {
     @Query('from') from: string | undefined,
     @Query('to') to: string | undefined,
     @Query('includeContacts') includeContacts: string | undefined,
+    @Query('mode') mode: string | undefined,
     @Res() res: Response,
   ): Promise<void> {
-    const exportResult = await this.service.exportData({ type, format, from, to, includeContacts });
+    const exportResult = await this.service.exportData({ type, format, from, to, includeContacts, mode });
     res.setHeader('Content-Type', exportResult.contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${exportResult.filename}"`);
     res.send(exportResult.body);

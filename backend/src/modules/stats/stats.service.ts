@@ -38,11 +38,14 @@ export class StatsService {
       select: { year: true },
     });
     const invoiceYears = await this.prisma.invoice.findMany({
-      select: { createdAt: true },
+      select: { createdAt: true, issueDate: true, sentAt: true },
     });
     const years = new Set<number>([nowYear]);
     snapshotYears.forEach((row) => years.add(row.year));
-    invoiceYears.forEach((row) => years.add(row.createdAt.getFullYear()));
+    invoiceYears.forEach((row) => {
+      const effectiveDate = resolveInvoiceDate(row);
+      years.add(effectiveDate.getFullYear());
+    });
     return Array.from(years).sort((a, b) => b - a);
   }
 
@@ -101,13 +104,12 @@ export class StatsService {
   private async computeLiveStats(year: number): Promise<AnnualStatsEntity> {
     const { start, end } = this.getYearRange(year);
     const invoices = await this.prisma.invoice.findMany({
-      where: { createdAt: { gte: start, lt: end } },
       include: {
         order: {
           include: {
             estimate: {
               include: {
-                lines: { include: { catalogItem: { include: { category: true } } } },
+                lines: { include: { catalogItem: { include: { category: true } }, superCategory: true } },
               },
             },
           },
@@ -119,8 +121,12 @@ export class StatsService {
     const activityTotals = new Map<string, number>();
 
     for (const invoice of invoices) {
+      const effectiveDate = resolveInvoiceDate(invoice);
+      if (effectiveDate < start || effectiveDate >= end) {
+        continue;
+      }
       const amountHT = invoice.amountHT.toNumber();
-      const monthIndex = invoice.createdAt.getMonth();
+      const monthIndex = effectiveDate.getMonth();
       if (monthIndex >= 0 && monthIndex < MONTHS_IN_YEAR && Number.isFinite(amountHT)) {
         monthlyTotals[monthIndex] += amountHT;
       }
@@ -228,11 +234,15 @@ const buildLineMap = (
     id: string;
     total: Prisma.Decimal;
     catalogItem?: { category?: { name?: string | null } | null } | null;
+    superCategory?: { name?: string | null } | null;
   }[],
 ): Map<string, LineInfo> => {
   const map = new Map<string, LineInfo>();
   lines.forEach((line) => {
-    const categoryName = line.catalogItem?.category?.name?.trim() || FALLBACK_ACTIVITY;
+    const categoryName =
+      line.catalogItem?.category?.name?.trim() ||
+      line.superCategory?.name?.trim() ||
+      FALLBACK_ACTIVITY;
     map.set(line.id, { total: line.total.toNumber(), category: categoryName });
   });
   return map;
@@ -302,3 +312,11 @@ const addAmount = (map: Map<string, number>, key: string, amount: number): void 
 };
 
 const roundCurrency = (value: number): number => Math.round(value * 100) / 100;
+
+const resolveInvoiceDate = (invoice: {
+  issueDate?: Date | null;
+  sentAt?: Date | null;
+  createdAt: Date;
+}): Date => {
+  return invoice.issueDate ?? invoice.sentAt ?? invoice.createdAt;
+};

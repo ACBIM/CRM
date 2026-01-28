@@ -48,6 +48,7 @@ export interface CatalogItem {
   unit: 'FORFAIT' | 'M2' | 'HECTARE' | 'DAY';
   unitPrice: number;
   hidePrice?: boolean;
+  starRating?: number;
 }
 
 export interface CatalogCategory {
@@ -58,6 +59,7 @@ export interface CatalogCategory {
 export interface EstimateLine {
   id: string;
   catalogItemId?: string;
+  superCategoryId?: string;
   label: string;
   description?: string;
   unit: CatalogItem['unit'];
@@ -73,6 +75,7 @@ export interface EstimateLine {
 
 export interface EstimateSnapshotLine {
   catalogItemId?: string;
+  superCategoryId?: string;
   label: string;
   description?: string;
   unit: CatalogItem['unit'];
@@ -107,6 +110,7 @@ export interface Estimate {
   id: string;
   reference: string;
   title: string;
+  objectComment?: string | null;
   organizationId: string;
   status: string;
   issueDate?: string | null;
@@ -123,7 +127,7 @@ export interface Estimate {
 }
 
 export type BillingMode = 'STANDARD' | 'SITUATION';
-export type InvoiceKind = 'STANDARD' | 'SITUATION' | 'SOLDE';
+export type InvoiceKind = 'STANDARD' | 'SITUATION' | 'SOLDE' | 'CREDIT_NOTE';
 
 export interface InvoiceSituationLine {
   lineId: string;
@@ -193,6 +197,9 @@ export interface OrderDetail extends Order {
 export interface Invoice {
   id: string;
   reference: string;
+  legalNumber?: string | null;
+  legalYear?: number | null;
+  legalIndex?: number | null;
   orderId: string;
   kind: InvoiceKind;
   situationIndex?: number | null;
@@ -204,6 +211,7 @@ export interface Invoice {
   amountHT: number;
   amountTTC: number;
   issueDate?: string | null;
+  sentAt?: string | null;
   dueDate?: string | null;
   comment?: string | null;
   archivedAt?: string | null;
@@ -238,6 +246,20 @@ export interface InvoiceDetail extends Invoice {
   order: { id: string; reference: string };
   estimate: { id: string; reference: string; title: string; organizationId: string };
   lines: InvoiceLine[];
+  credit?: {
+    sourceReference: string;
+    sourceLegalNumber?: string | null;
+    mode: 'LINES' | 'GLOBAL';
+    percent?: number;
+    lines: Array<{
+      id: string;
+      label: string;
+      totalHT: number;
+      alreadyCreditedPercent: number;
+      currentPercent: number;
+      remainingPercent: number;
+    }>;
+  };
 }
 
 export interface CompanySettings {

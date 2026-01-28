@@ -128,20 +128,32 @@ export class OrdersService {
       where: { estimateId: estimate.id },
     });
     if (existing) {
+      if (estimate.status !== PrismaEstimateStatus.ACCEPTED) {
+        await this.prisma.estimate.update({
+          where: { id: estimate.id },
+          data: { status: PrismaEstimateStatus.ACCEPTED },
+        });
+      }
       return this.toEntity(existing);
     }
 
-    const order = await this.prisma.order.create({
-      data: {
-        estimateId: estimate.id,
-        reference: estimate.reference.replace('DEV', 'CMD'),
-        status: PrismaOrderStatus.DRAFT,
-        totalHT: estimate.totalHT,
-        totalTTC: estimate.totalTTC,
-        subcontractAmount: estimate.subcontractAmount ?? 0,
-      },
-      include: { invoices: { select: { id: true, kind: true, situationIndex: true } } },
-    });
+    const [order] = await this.prisma.$transaction([
+      this.prisma.order.create({
+        data: {
+          estimateId: estimate.id,
+          reference: estimate.reference.replace('DEV', 'CMD'),
+          status: PrismaOrderStatus.DRAFT,
+          totalHT: estimate.totalHT,
+          totalTTC: estimate.totalTTC,
+          subcontractAmount: estimate.subcontractAmount ?? 0,
+        },
+        include: { invoices: { select: { id: true, kind: true, situationIndex: true } } },
+      }),
+      this.prisma.estimate.update({
+        where: { id: estimate.id },
+        data: { status: PrismaEstimateStatus.ACCEPTED },
+      }),
+    ]);
     return this.toEntity(order);
   }
 

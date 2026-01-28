@@ -22,6 +22,10 @@ export class EstimateLineDto {
   @IsString()
   catalogItemId?: string;
 
+  @IsOptional()
+  @IsString()
+  superCategoryId?: string;
+
   @IsString()
   label!: string;
 
@@ -68,6 +72,10 @@ export class CreateEstimateDto {
 
   @IsString()
   title!: string;
+
+  @IsOptional()
+  @IsString()
+  objectComment?: string;
 
   @IsOptional()
   @IsDateString()

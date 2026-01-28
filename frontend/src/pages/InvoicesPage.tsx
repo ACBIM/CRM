@@ -101,15 +101,36 @@ const downloadBlob = (blob: Blob, filename: string) => {
   window.URL.revokeObjectURL(url);
 };
 
+const readSectionState = (key: string, fallback: boolean) => {
+  if (typeof window === 'undefined') {
+    return fallback;
+  }
+  const stored = window.localStorage.getItem(key);
+  if (stored === null) {
+    return fallback;
+  }
+  return stored === 'true';
+};
+
+const writeSectionState = (key: string, value: boolean) => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.localStorage.setItem(key, value ? 'true' : 'false');
+};
+
 type InvoiceRowProps = {
   invoice: Invoice;
   organizationName?: string;
+  objectTitle?: string;
+  estimateReference?: string;
   isFocused: boolean;
   pendingStatus?: string;
   isUpdating: boolean;
   isUpdatingDates: boolean;
   isSavingComment: boolean;
   isDeleting: boolean;
+  isCreatingCredit: boolean;
   isDownloading: boolean;
   onStatusChange: (invoice: Invoice, status: string) => void;
   onValidateStatus: (invoice: Invoice) => void;
@@ -117,6 +138,7 @@ type InvoiceRowProps = {
   onCommentSave: (invoice: Invoice, comment: string) => void;
   onDateSave: (invoice: Invoice, issueDate: string, dueDate: string) => Promise<boolean>;
   onExportPdf: (invoice: Invoice) => void;
+  onCreateCredit: (invoice: Invoice) => void;
   onDelete: (invoiceId: string) => void;
   rowStyle?: React.CSSProperties;
   detailRowStyle?: React.CSSProperties;
@@ -207,12 +229,15 @@ function InvoiceDetailsPanel({
 function InvoiceRow({
   invoice,
   organizationName,
+  objectTitle,
+  estimateReference,
   isFocused,
   pendingStatus,
   isUpdating,
   isUpdatingDates,
   isSavingComment,
   isDeleting,
+  isCreatingCredit,
   isDownloading,
   onStatusChange,
   onValidateStatus,
@@ -220,13 +245,20 @@ function InvoiceRow({
   onCommentSave,
   onDateSave,
   onExportPdf,
+  onCreateCredit,
   onDelete,
   rowStyle,
   detailRowStyle,
 }: InvoiceRowProps) {
+  const queryClient = useQueryClient();
   const [isExpanded, setIsExpanded] = useState(false);
   const [commentDraft, setCommentDraft] = useState(invoice.comment ?? '');
   const [isEditingDate, setIsEditingDate] = useState(false);
+  const [creditMode, setCreditMode] = useState<'LINES' | 'GLOBAL'>('LINES');
+  const [creditPercent, setCreditPercent] = useState('');
+  const [creditSelected, setCreditSelected] = useState<Record<string, boolean>>({});
+  const [creditLinePercents, setCreditLinePercents] = useState<Record<string, string>>({});
+  const [creditError, setCreditError] = useState<string | null>(null);
   const baseIssueDate = formatDateInput(invoice.issueDate ?? invoice.createdAt);
   const dueOffsetDays = getDueOffsetDays(invoice.issueDate ?? invoice.createdAt, invoice.dueDate ?? null);
   const baseDueDate =
@@ -238,6 +270,17 @@ function InvoiceRow({
     queryKey: ['invoice-details', invoice.id],
     queryFn: () => ApiClient.getInvoiceDetails(invoice.id),
     enabled: isExpanded,
+  });
+  const updateCreditNote = useMutation({
+    mutationFn: (payload: {
+      mode: 'LINES' | 'GLOBAL';
+      percent?: number;
+      lines: Array<{ lineId: string; percent: number }>;
+    }) => ApiClient.updateCreditNote(invoice.id, payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['invoice-details', invoice.id] });
+    },
   });
   const currentStatus = pendingStatus ?? invoice.status;
   const hasPendingChange = pendingStatus !== undefined && pendingStatus !== invoice.status;
@@ -255,6 +298,33 @@ function InvoiceRow({
   useEffect(() => {
     setCommentDraft(invoice.comment ?? '');
   }, [invoice.comment]);
+
+  useEffect(() => {
+    if (!details?.credit) {
+      return;
+    }
+    const nextMode = details.credit.mode ?? 'LINES';
+    const nextPercent =
+      details.credit.percent !== undefined && details.credit.percent !== null
+        ? String(details.credit.percent)
+        : '';
+    const nextSelected: Record<string, boolean> = {};
+    const nextPercents: Record<string, string> = {};
+    details.credit.lines.forEach((line) => {
+      if (line.currentPercent > 0) {
+        nextSelected[line.id] = true;
+        nextPercents[line.id] = line.currentPercent.toFixed(2).replace(/\.00$/, '');
+      }
+      if (nextMode === 'GLOBAL' && line.remainingPercent > 0) {
+        nextSelected[line.id] = true;
+      }
+    });
+    setCreditMode(nextMode);
+    setCreditPercent(nextPercent);
+    setCreditSelected(nextSelected);
+    setCreditLinePercents(nextPercents);
+    setCreditError(null);
+  }, [details?.credit]);
 
   useEffect(() => {
     if (!isEditingDate) {
@@ -286,6 +356,69 @@ function InvoiceRow({
     !isLocked &&
     !isUpdatingDates;
 
+  const isCreditNote = invoice.kind === 'CREDIT_NOTE';
+  const creditLines = details?.credit?.lines ?? [];
+  const creditModeValue = creditMode;
+  const creditPercentValue = creditPercent;
+  const creditIsSaving = updateCreditNote.isPending;
+  const canEditCredit = Boolean(details?.credit);
+
+  const handleCreditSave = async () => {
+    if (!details?.credit) {
+      return;
+    }
+    setCreditError(null);
+    const selectedIds = Object.entries(creditSelected)
+      .filter(([, selected]) => selected)
+      .map(([lineId]) => lineId);
+    if (selectedIds.length === 0) {
+      setCreditError('Selectionnez au moins une ligne.');
+      return;
+    }
+    const mode = creditModeValue;
+    const globalPercent = mode === 'GLOBAL' ? Number(creditPercentValue) : undefined;
+    if (mode === 'GLOBAL' && (!globalPercent || globalPercent <= 0 || globalPercent > 100)) {
+      setCreditError('Pourcentage global invalide.');
+      return;
+    }
+
+    const lines = selectedIds.map((lineId) => {
+      const percent =
+        mode === 'GLOBAL'
+          ? (globalPercent as number)
+          : Number(creditLinePercents[lineId] ?? '');
+      return { lineId, percent };
+    });
+
+    const invalidLine = lines.find((line) => !line.percent || line.percent <= 0 || line.percent > 100);
+    if (mode === 'LINES' && invalidLine) {
+      setCreditError('Pourcentage invalide pour une ou plusieurs lignes.');
+      return;
+    }
+
+    const overLimit = lines.find((line) => {
+      const info = creditLines.find((item) => item.id === line.lineId);
+      if (!info) {
+        return false;
+      }
+      return line.percent > info.remainingPercent + 0.0001;
+    });
+    if (overLimit) {
+      setCreditError('Pourcentage trop eleve pour une ligne selectionnee.');
+      return;
+    }
+
+    try {
+      await updateCreditNote.mutateAsync({
+        mode,
+        percent: globalPercent,
+        lines,
+      });
+    } catch {
+      setCreditError('Mise a jour de l avoir impossible.');
+    }
+  };
+
   const handleDateSave = async () => {
     if (!issueDateDraft || !dueDateDraft || isLocked) {
       return;
@@ -300,31 +433,48 @@ function InvoiceRow({
     <Fragment>
       <tr style={appliedRowStyle}>
         <td style={cell}>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span>{invoice.reference}</span>
-            {invoice.kind !== 'STANDARD' ? (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  padding: '2px 6px',
-                  borderRadius: 999,
-                  fontSize: 11,
-                  fontWeight: 600,
-                  background: '#e0f2fe',
-                  color: '#0f766e',
-                }}
-              >
-                {invoice.kind === 'SOLDE'
-                  ? 'Solde'
-                  : invoice.situationIndex
-                    ? `S${invoice.situationIndex}`
-                    : 'Situation'}
-              </span>
+          <div style={{ display: 'grid', gap: 4 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <strong>{invoice.legalNumber ?? 'Brouillon'}</strong>
+              {invoice.kind !== 'STANDARD' ? (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    padding: '2px 6px',
+                    borderRadius: 999,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    background: '#e0f2fe',
+                    color: '#0f766e',
+                  }}
+                >
+                  {invoice.kind === 'SOLDE'
+                    ? 'Solde'
+                    : invoice.kind === 'CREDIT_NOTE'
+                      ? 'Avoir'
+                      : invoice.situationIndex
+                        ? `S${invoice.situationIndex}`
+                        : 'Situation'}
+                </span>
+              ) : null}
+            </div>
+            {estimateReference ? (
+              <span style={{ color: '#475569', fontSize: 12 }}>Mission : {estimateReference}</span>
             ) : null}
+            <span style={{ color: '#64748b', fontSize: 12 }}>Interne : {invoice.reference}</span>
           </div>
         </td>
-        <td style={cell}>{organizationName || '-'}</td>
+        <td style={cell}>
+          {organizationName || objectTitle ? (
+            <div style={{ display: 'grid', gap: 2 }}>
+              {organizationName ? <span>{organizationName}</span> : null}
+              {objectTitle ? <span style={{ color: '#475569', fontSize: 12 }}>{objectTitle}</span> : null}
+            </div>
+          ) : (
+            '-'
+          )}
+        </td>
         <td style={cell}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <select
@@ -411,6 +561,11 @@ function InvoiceRow({
             <button type="button" onClick={() => onDelete(invoice.id)} disabled={isDeleting}>
               {isDeleting ? 'Suppression...' : 'Supprimer'}
             </button>
+            {invoice.kind !== 'CREDIT_NOTE' ? (
+              <button type="button" onClick={() => onCreateCredit(invoice)} disabled={isCreatingCredit}>
+                {isCreatingCredit ? 'Creation...' : 'Creer avoir'}
+              </button>
+            ) : null}
             <button
               type="button"
               style={primaryButtonStyle}
@@ -426,14 +581,117 @@ function InvoiceRow({
         <tr>
           <td style={{ ...appliedDetailStyle, borderBottom: '1px solid #e2e8f0' }} colSpan={6}>
             <div style={{ display: 'grid', gap: 12 }}>
+              {isCreditNote && canEditCredit ? (
+                <div style={commentCardStyle}>
+                  <h4 style={{ margin: 0 }}>Avoir partiel</h4>
+                  <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                    <label style={{ display: 'grid', gap: 6, minWidth: 180 }}>
+                      Mode
+                      <select
+                        value={creditModeValue}
+                        onChange={(event) => {
+                          setCreditMode(event.target.value as 'LINES' | 'GLOBAL');
+                          setCreditError(null);
+                        }}
+                        disabled={!canEditCredit}
+                      >
+                        <option value="LINES">Par lignes</option>
+                        <option value="GLOBAL">Pourcentage global</option>
+                      </select>
+                    </label>
+                    <label style={{ display: 'grid', gap: 6, minWidth: 200 }}>
+                      Pourcentage global (HT)
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        placeholder="0"
+                        value={creditPercentValue}
+                        onChange={(event) => {
+                          setCreditPercent(event.target.value);
+                          setCreditError(null);
+                        }}
+                        disabled={!canEditCredit || creditModeValue !== 'GLOBAL'}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleCreditSave}
+                      disabled={!canEditCredit || creditIsSaving}
+                    >
+                      {creditIsSaving ? 'Enregistrement...' : 'Mettre a jour l avoir'}
+                    </button>
+                  </div>
+                  {creditModeValue === 'LINES' ? (
+                    <div style={{ marginTop: 12, display: 'grid', gap: 6 }}>
+                      {creditLines.map((line) => {
+                        const isSelected = Boolean(creditSelected[line.id]);
+                        const percentValue = creditLinePercents[line.id] ?? '';
+                        const isFullyCredited = line.remainingPercent <= 0 && line.currentPercent <= 0;
+                        return (
+                          <label
+                            key={line.id}
+                            style={{
+                              display: 'flex',
+                              gap: 8,
+                              alignItems: 'center',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={(event) => {
+                                const next = event.target.checked;
+                                setCreditSelected((prev) => ({ ...prev, [line.id]: next }));
+                                setCreditError(null);
+                              }}
+                              disabled={!canEditCredit || isFullyCredited}
+                            />
+                            <span style={{ fontWeight: 600 }}>{line.label}</span>
+                            <span style={{ color: '#64748b', fontSize: 12 }}>
+                              {line.totalHT.toFixed(2)} EUR
+                            </span>
+                            <span style={{ color: '#64748b', fontSize: 12 }}>
+                              Restant: {line.remainingPercent.toFixed(2)}%
+                            </span>
+                            <input
+                              type="number"
+                              min="0"
+                              max={line.remainingPercent}
+                              step="0.01"
+                              placeholder="0"
+                              value={percentValue}
+                              onChange={(event) => {
+                                setCreditLinePercents((prev) => ({
+                                  ...prev,
+                                  [line.id]: event.target.value,
+                                }));
+                                setCreditError(null);
+                              }}
+                              disabled={!canEditCredit || !isSelected}
+                              style={{ width: 100 }}
+                            />
+                            <span style={{ color: '#64748b', fontSize: 12 }}>%</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                  {creditError ? (
+                    <p style={{ margin: '8px 0 0', color: '#b91c1c', fontSize: 12 }}>{creditError}</p>
+                  ) : null}
+                </div>
+              ) : null}
               <div style={commentCardStyle}>
                 <label style={{ display: 'grid', gap: 6 }}>
-                  Commentaire interne
+                  Commentaire (visible sur facture)
                   <textarea
                     rows={3}
                     value={commentDraft}
                     onChange={(event) => setCommentDraft(event.target.value)}
-                    placeholder="Ajouter un commentaire..."
+                    placeholder="Ce commentaire s'affichera sur la facture"
                   />
                 </label>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -467,6 +725,7 @@ export function InvoicesPage() {
   const [updatingCommentId, setUpdatingCommentId] = useState<string | null>(null);
   const [updatingDateId, setUpdatingDateId] = useState<string | null>(null);
   const [deletingInvoiceId, setDeletingInvoiceId] = useState<string | null>(null);
+  const [creatingCreditId, setCreatingCreditId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [pendingStatuses, setPendingStatuses] = useState<Record<string, string>>({});
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -503,6 +762,14 @@ export function InvoicesPage() {
     () => new Map(estimates.map((estimate) => [estimate.id, estimate.organizationId])),
     [estimates],
   );
+  const estimateTitleMap = useMemo(
+    () => new Map(estimates.map((estimate) => [estimate.id, estimate.title])),
+    [estimates],
+  );
+  const estimateReferenceMap = useMemo(
+    () => new Map(estimates.map((estimate) => [estimate.id, estimate.reference])),
+    [estimates],
+  );
   const organizationMap = useMemo(
     () => new Map(organizations.map((org) => [org.id, org.name])),
     [organizations],
@@ -522,6 +789,10 @@ export function InvoicesPage() {
       queryClient.invalidateQueries({ queryKey: ['invoices'] });
       queryClient.invalidateQueries({ queryKey: ['orders'] });
     },
+  });
+  const createCreditNote = useMutation({
+    mutationFn: (id: string) => ApiClient.createCreditNote(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['invoices'] }),
   });
   const updateInvoiceComment = useMutation({
     mutationFn: (payload: { id: string; comment: string | null }) =>
@@ -630,7 +901,17 @@ export function InvoicesPage() {
     setDownloadingId(invoice.id);
     try {
       const blob = await ApiClient.getInvoicePdf(invoice.id);
-      downloadBlob(blob, `facture-${invoice.reference}.pdf`);
+      const displayReference = invoice.legalNumber ?? invoice.reference;
+      const safeReference = displayReference.replace(/[^a-zA-Z0-9-_]+/g, '-');
+      const prefix =
+        invoice.kind === 'CREDIT_NOTE'
+          ? 'ACBIM_Avoir'
+          : invoice.kind === 'SITUATION'
+            ? 'ACBIM_Situation'
+            : invoice.kind === 'SOLDE'
+              ? 'ACBIM_Solde'
+              : 'ACBIM_Facture';
+      downloadBlob(blob, `${prefix}-${safeReference}.pdf`);
     } catch {
       window.alert('Export PDF impossible.');
     } finally {
@@ -653,6 +934,22 @@ export function InvoicesPage() {
       setStatusError('Suppression impossible.');
     } finally {
       setDeletingInvoiceId(null);
+    }
+  };
+
+  const handleCreateCredit = async (invoice: Invoice) => {
+    const confirmed = window.confirm('Creer un avoir pour cette facture ?');
+    if (!confirmed) {
+      return;
+    }
+    setStatusError(null);
+    setCreatingCreditId(invoice.id);
+    try {
+      await createCreditNote.mutateAsync(invoice.id);
+    } catch {
+      setStatusError('Creation de l avoir impossible.');
+    } finally {
+      setCreatingCreditId(null);
     }
   };
 
@@ -695,10 +992,11 @@ export function InvoicesPage() {
       }
       if (search) {
         const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+        const objectTitle = estimateId ? estimateTitleMap.get(estimateId) ?? '' : '';
         const statusLabel = getInvoiceStatusLabel(invoice.status).toLowerCase();
         const haystack = `${invoice.reference} ${statusLabel} ${organizationName} ${invoice.amountTTC.toFixed(
           2,
-        )}`.toLowerCase();
+        )} ${objectTitle}`.toLowerCase();
         if (!haystack.includes(search)) {
           return false;
         }
@@ -734,6 +1032,7 @@ export function InvoicesPage() {
     orderEstimateMap,
     organizationMap,
     estimateOrganizationMap,
+    estimateTitleMap,
     showArchived,
     searchText,
     sortBy,
@@ -744,7 +1043,10 @@ export function InvoicesPage() {
     [filteredInvoices],
   );
   const remindSituationInvoices = useMemo(
-    () => remindInvoices.filter((invoice) => invoice.kind !== 'STANDARD'),
+    () =>
+      remindInvoices.filter(
+        (invoice) => invoice.kind === 'SITUATION' || invoice.kind === 'SOLDE',
+      ),
     [remindInvoices],
   );
   const remindSituationGroupMap = useMemo(
@@ -765,11 +1067,27 @@ export function InvoicesPage() {
   const situationInvoices = useMemo(
     () =>
       filteredInvoices.filter(
-        (invoice) => invoice.kind !== 'STANDARD' && invoice.status !== 'REMIND',
+        (invoice) =>
+          (invoice.kind === 'SITUATION' || invoice.kind === 'SOLDE') &&
+          invoice.status !== 'REMIND',
       ),
     [filteredInvoices],
   );
   const situationGroupMap = useMemo(() => buildGroupMap(situationInvoices), [situationInvoices]);
+  const creditInvoices = useMemo(
+    () =>
+      filteredInvoices.filter((invoice) => {
+        if (invoice.kind !== 'CREDIT_NOTE') {
+          return false;
+        }
+        if (!showArchived && invoice.archivedAt) {
+          return false;
+        }
+        return true;
+      }),
+    [filteredInvoices, showArchived],
+  );
+  const creditGroupMap = useMemo(() => buildGroupMap(creditInvoices), [creditInvoices]);
   const activeInvoices = useMemo(
     () =>
       filteredInvoices.filter(
@@ -794,12 +1112,23 @@ export function InvoicesPage() {
     [filteredInvoices],
   );
   const archivedGroupMap = useMemo(() => buildGroupMap(archivedInvoices), [archivedInvoices]);
-  const [showRemindSituation, setShowRemindSituation] = useState(false);
-  const [showRemindStandard, setShowRemindStandard] = useState(false);
-  const [showSituation, setShowSituation] = useState(false);
-  const [showActive, setShowActive] = useState(false);
-  const [showPaid, setShowPaid] = useState(false);
-  const [showArchivedSection, setShowArchivedSection] = useState(false);
+  const [showRemindSituation, setShowRemindSituation] = useState(() =>
+    readSectionState('invoices.showRemindSituation', false),
+  );
+  const [showRemindStandard, setShowRemindStandard] = useState(() =>
+    readSectionState('invoices.showRemindStandard', false),
+  );
+  const [showSituation, setShowSituation] = useState(() =>
+    readSectionState('invoices.showSituation', false),
+  );
+  const [showCredits, setShowCredits] = useState(() =>
+    readSectionState('invoices.showCredits', false),
+  );
+  const [showActive, setShowActive] = useState(() => readSectionState('invoices.showActive', false));
+  const [showPaid, setShowPaid] = useState(() => readSectionState('invoices.showPaid', false));
+  const [showArchivedSection, setShowArchivedSection] = useState(() =>
+    readSectionState('invoices.showArchived', false),
+  );
 
   useEffect(() => {
     if (!focusId) {
@@ -807,27 +1136,38 @@ export function InvoicesPage() {
     }
     if (remindSituationInvoices.some((invoice) => invoice.id === focusId)) {
       setShowRemindSituation(true);
+      writeSectionState('invoices.showRemindSituation', true);
     }
     if (remindStandardInvoices.some((invoice) => invoice.id === focusId)) {
       setShowRemindStandard(true);
+      writeSectionState('invoices.showRemindStandard', true);
     }
     if (situationInvoices.some((invoice) => invoice.id === focusId)) {
       setShowSituation(true);
+      writeSectionState('invoices.showSituation', true);
+    }
+    if (creditInvoices.some((invoice) => invoice.id === focusId)) {
+      setShowCredits(true);
+      writeSectionState('invoices.showCredits', true);
     }
     if (activeInvoices.some((invoice) => invoice.id === focusId)) {
       setShowActive(true);
+      writeSectionState('invoices.showActive', true);
     }
     if (paidInvoices.some((invoice) => invoice.id === focusId)) {
       setShowPaid(true);
+      writeSectionState('invoices.showPaid', true);
     }
     if (archivedInvoices.some((invoice) => invoice.id === focusId)) {
       setShowArchivedSection(true);
+      writeSectionState('invoices.showArchived', true);
     }
   }, [
     focusId,
     remindSituationInvoices,
     remindStandardInvoices,
     situationInvoices,
+    creditInvoices,
     activeInvoices,
     paidInvoices,
     archivedInvoices,
@@ -948,7 +1288,13 @@ export function InvoicesPage() {
             title="Factures de situation en relance"
             count={remindSituationInvoices.length}
             isOpen={showRemindSituation}
-            onToggle={() => setShowRemindSituation((prev) => !prev)}
+            onToggle={() =>
+              setShowRemindSituation((prev) => {
+                const next = !prev;
+                writeSectionState('invoices.showRemindSituation', next);
+                return next;
+              })
+            }
           >
             {remindSituationInvoices.length === 0 ? (
               <p>Aucune facture de situation en relance.</p>
@@ -957,7 +1303,7 @@ export function InvoicesPage() {
                 <thead>
                   <tr>
                     <th style={cell}>Reference</th>
-                    <th style={cell}>Organisation</th>
+                    <th style={cell}>Organisation / Objet</th>
                     <th style={cell}>Statut</th>
                     <th style={cell}>Montant HT</th>
                     <th style={cell}>Montant TTC</th>
@@ -973,6 +1319,7 @@ export function InvoicesPage() {
                     const organizationName = organizationId
                       ? organizationMap.get(organizationId) ?? ''
                       : '';
+                    const objectTitle = estimateId ? estimateTitleMap.get(estimateId) ?? '' : '';
                     const groupIndex = remindSituationGroupMap.get(invoice.orderId) ?? 0;
                     const isGroupStart =
                       index === 0 ||
@@ -990,6 +1337,7 @@ export function InvoicesPage() {
                         key={invoice.id}
                         invoice={invoice}
                         organizationName={organizationName}
+                        objectTitle={objectTitle}
                         isFocused={invoice.id === focusId}
                         pendingStatus={pendingStatuses[invoice.id]}
                         isUpdating={
@@ -1003,6 +1351,7 @@ export function InvoicesPage() {
                           updateInvoiceComment.isPending && updatingCommentId === invoice.id
                         }
                         isDeleting={deletingInvoiceId === invoice.id}
+                        isCreatingCredit={creatingCreditId === invoice.id}
                         isDownloading={downloadingId === invoice.id}
                         onStatusChange={handleStatusChange}
                         onValidateStatus={handleStatusValidate}
@@ -1010,6 +1359,7 @@ export function InvoicesPage() {
                         onCommentSave={handleCommentSave}
                         onDateSave={handleDateSave}
                         onExportPdf={handleExportPdf}
+                        onCreateCredit={handleCreateCredit}
                         onDelete={handleDeleteInvoice}
                         rowStyle={rowStyle}
                         detailRowStyle={detailRowStyle}
@@ -1025,7 +1375,13 @@ export function InvoicesPage() {
             title="Factures en relance"
             count={remindStandardInvoices.length}
             isOpen={showRemindStandard}
-            onToggle={() => setShowRemindStandard((prev) => !prev)}
+            onToggle={() =>
+              setShowRemindStandard((prev) => {
+                const next = !prev;
+                writeSectionState('invoices.showRemindStandard', next);
+                return next;
+              })
+            }
           >
             {remindStandardInvoices.length === 0 ? (
               <p>Aucune facture en relance.</p>
@@ -1034,7 +1390,7 @@ export function InvoicesPage() {
                 <thead>
                   <tr>
                     <th style={cell}>Reference</th>
-                    <th style={cell}>Organisation</th>
+                    <th style={cell}>Organisation / Objet</th>
                     <th style={cell}>Statut</th>
                     <th style={cell}>Montant HT</th>
                     <th style={cell}>Montant TTC</th>
@@ -1050,6 +1406,7 @@ export function InvoicesPage() {
                     const organizationName = organizationId
                       ? organizationMap.get(organizationId) ?? ''
                       : '';
+                    const objectTitle = estimateId ? estimateTitleMap.get(estimateId) ?? '' : '';
                     const groupIndex = remindStandardGroupMap.get(invoice.orderId) ?? 0;
                     const isGroupStart =
                       index === 0 ||
@@ -1067,6 +1424,7 @@ export function InvoicesPage() {
                         key={invoice.id}
                         invoice={invoice}
                         organizationName={organizationName}
+                        objectTitle={objectTitle}
                         isFocused={invoice.id === focusId}
                         pendingStatus={pendingStatuses[invoice.id]}
                         isUpdating={
@@ -1080,6 +1438,7 @@ export function InvoicesPage() {
                           updateInvoiceComment.isPending && updatingCommentId === invoice.id
                         }
                         isDeleting={deletingInvoiceId === invoice.id}
+                        isCreatingCredit={creatingCreditId === invoice.id}
                         isDownloading={downloadingId === invoice.id}
                         onStatusChange={handleStatusChange}
                         onValidateStatus={handleStatusValidate}
@@ -1087,6 +1446,7 @@ export function InvoicesPage() {
                         onCommentSave={handleCommentSave}
                         onDateSave={handleDateSave}
                         onExportPdf={handleExportPdf}
+                        onCreateCredit={handleCreateCredit}
                         onDelete={handleDeleteInvoice}
                         rowStyle={rowStyle}
                         detailRowStyle={detailRowStyle}
@@ -1102,7 +1462,13 @@ export function InvoicesPage() {
             title="Factures de situation"
             count={situationInvoices.length}
             isOpen={showSituation}
-            onToggle={() => setShowSituation((prev) => !prev)}
+            onToggle={() =>
+              setShowSituation((prev) => {
+                const next = !prev;
+                writeSectionState('invoices.showSituation', next);
+                return next;
+              })
+            }
           >
             {situationInvoices.length === 0 ? (
               <p>Aucune facture de situation.</p>
@@ -1111,7 +1477,7 @@ export function InvoicesPage() {
                 <thead>
                   <tr>
                     <th style={cell}>Reference</th>
-                    <th style={cell}>Organisation</th>
+                    <th style={cell}>Organisation / Objet</th>
                     <th style={cell}>Statut</th>
                     <th style={cell}>Montant HT</th>
                     <th style={cell}>Montant TTC</th>
@@ -1123,6 +1489,8 @@ export function InvoicesPage() {
                     const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
                     const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
                     const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    const objectTitle = estimateId ? estimateTitleMap.get(estimateId) ?? '' : '';
+                    const estimateReference = estimateId ? estimateReferenceMap.get(estimateId) ?? '' : '';
                     const groupIndex = situationGroupMap.get(invoice.orderId) ?? 0;
                     const isGroupStart =
                       index === 0 || situationInvoices[index - 1].orderId !== invoice.orderId;
@@ -1139,6 +1507,8 @@ export function InvoicesPage() {
                         key={invoice.id}
                         invoice={invoice}
                         organizationName={organizationName}
+                        objectTitle={objectTitle}
+                        estimateReference={estimateReference}
                         isFocused={invoice.id === focusId}
                         pendingStatus={pendingStatuses[invoice.id]}
                         isUpdating={
@@ -1151,6 +1521,7 @@ export function InvoicesPage() {
                           updateInvoiceComment.isPending && updatingCommentId === invoice.id
                         }
                         isDeleting={deletingInvoiceId === invoice.id}
+                        isCreatingCredit={creatingCreditId === invoice.id}
                         isDownloading={downloadingId === invoice.id}
                         onStatusChange={handleStatusChange}
                         onValidateStatus={handleStatusValidate}
@@ -1158,6 +1529,93 @@ export function InvoicesPage() {
                         onCommentSave={handleCommentSave}
                         onDateSave={handleDateSave}
                         onExportPdf={handleExportPdf}
+                        onCreateCredit={handleCreateCredit}
+                        onDelete={handleDeleteInvoice}
+                        rowStyle={rowStyle}
+                        detailRowStyle={detailRowStyle}
+                      />
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </Section>
+
+          <Section
+            title="Avoirs"
+            count={creditInvoices.length}
+            isOpen={showCredits}
+            onToggle={() =>
+              setShowCredits((prev) => {
+                const next = !prev;
+                writeSectionState('invoices.showCredits', next);
+                return next;
+              })
+            }
+          >
+            {creditInvoices.length === 0 ? (
+              <p>Aucun avoir.</p>
+            ) : (
+              <table style={tableStyle}>
+                <thead>
+                  <tr>
+                    <th style={cell}>Reference</th>
+                    <th style={cell}>Organisation / Objet</th>
+                    <th style={cell}>Statut</th>
+                    <th style={cell}>Montant HT</th>
+                    <th style={cell}>Montant TTC</th>
+                    <th style={cell}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {creditInvoices.map((invoice, index) => {
+                    const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
+                    const organizationId = estimateId
+                      ? estimateOrganizationMap.get(estimateId) ?? ''
+                      : '';
+                    const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    const objectTitle = estimateId ? estimateTitleMap.get(estimateId) ?? '' : '';
+                    const estimateReference = estimateId ? estimateReferenceMap.get(estimateId) ?? '' : '';
+                    const groupIndex = creditGroupMap.get(invoice.orderId) ?? 0;
+                    const isGroupStart =
+                      index === 0 || creditInvoices[index - 1].orderId !== invoice.orderId;
+                    const rowStyle = {
+                      background: groupIndex % 2 === 0 ? '#ffffff' : '#f8fafc',
+                      borderTop: isGroupStart ? '2px solid #cbd5f5' : undefined,
+                      boxShadow: 'inset 4px 0 0 #e2e8f0',
+                    } as React.CSSProperties;
+                    const detailRowStyle = {
+                      background: groupIndex % 2 === 0 ? '#f8fafc' : '#f1f5f9',
+                    } as React.CSSProperties;
+                    return (
+                      <InvoiceRow
+                        key={invoice.id}
+                        invoice={invoice}
+                        organizationName={organizationName}
+                        objectTitle={objectTitle}
+                        estimateReference={estimateReference}
+                        isFocused={invoice.id === focusId}
+                        pendingStatus={pendingStatuses[invoice.id]}
+                        isUpdating={
+                          (updateInvoice.isPending || unlockInvoice.isPending) &&
+                          updatingId === invoice.id
+                        }
+                        isUpdatingDates={
+                          updateInvoiceDates.isPending && updatingDateId === invoice.id
+                        }
+                        isSavingComment={
+                          updateInvoiceComment.isPending && updatingCommentId === invoice.id
+                        }
+                        isDeleting={deletingInvoiceId === invoice.id}
+                        isCreatingCredit={creatingCreditId === invoice.id}
+                        isDownloading={downloadingId === invoice.id}
+                        onStatusChange={handleStatusChange}
+                        onValidateStatus={handleStatusValidate}
+                        onUnlockStatus={handleStatusUnlock}
+                        onCommentSave={handleCommentSave}
+                        onDateSave={handleDateSave}
+                        onExportPdf={handleExportPdf}
+                        onCreateCredit={handleCreateCredit}
                         onDelete={handleDeleteInvoice}
                         rowStyle={rowStyle}
                         detailRowStyle={detailRowStyle}
@@ -1173,7 +1631,13 @@ export function InvoicesPage() {
             title="Factures actives"
             count={activeInvoices.length}
             isOpen={showActive}
-            onToggle={() => setShowActive((prev) => !prev)}
+            onToggle={() =>
+              setShowActive((prev) => {
+                const next = !prev;
+                writeSectionState('invoices.showActive', next);
+                return next;
+              })
+            }
           >
             {activeInvoices.length === 0 ? (
               <p>Aucune facture active.</p>
@@ -1182,7 +1646,7 @@ export function InvoicesPage() {
                 <thead>
                   <tr>
                     <th style={cell}>Reference</th>
-                    <th style={cell}>Organisation</th>
+                    <th style={cell}>Organisation / Objet</th>
                     <th style={cell}>Statut</th>
                     <th style={cell}>Montant HT</th>
                     <th style={cell}>Montant TTC</th>
@@ -1194,6 +1658,8 @@ export function InvoicesPage() {
                     const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
                     const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
                     const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    const objectTitle = estimateId ? estimateTitleMap.get(estimateId) ?? '' : '';
+                    const estimateReference = estimateId ? estimateReferenceMap.get(estimateId) ?? '' : '';
                     const groupIndex = activeGroupMap.get(invoice.orderId) ?? 0;
                     const isGroupStart =
                       index === 0 || activeInvoices[index - 1].orderId !== invoice.orderId;
@@ -1210,6 +1676,8 @@ export function InvoicesPage() {
                         key={invoice.id}
                         invoice={invoice}
                         organizationName={organizationName}
+                        objectTitle={objectTitle}
+                        estimateReference={estimateReference}
                         isFocused={invoice.id === focusId}
                         pendingStatus={pendingStatuses[invoice.id]}
                         isUpdating={
@@ -1222,6 +1690,7 @@ export function InvoicesPage() {
                           updateInvoiceComment.isPending && updatingCommentId === invoice.id
                         }
                         isDeleting={deletingInvoiceId === invoice.id}
+                        isCreatingCredit={creatingCreditId === invoice.id}
                         isDownloading={downloadingId === invoice.id}
                         onStatusChange={handleStatusChange}
                         onValidateStatus={handleStatusValidate}
@@ -1229,6 +1698,7 @@ export function InvoicesPage() {
                         onCommentSave={handleCommentSave}
                         onDateSave={handleDateSave}
                         onExportPdf={handleExportPdf}
+                        onCreateCredit={handleCreateCredit}
                         onDelete={handleDeleteInvoice}
                         rowStyle={rowStyle}
                         detailRowStyle={detailRowStyle}
@@ -1244,7 +1714,13 @@ export function InvoicesPage() {
             title="Factures payees"
             count={paidInvoices.length}
             isOpen={showPaid}
-            onToggle={() => setShowPaid((prev) => !prev)}
+            onToggle={() =>
+              setShowPaid((prev) => {
+                const next = !prev;
+                writeSectionState('invoices.showPaid', next);
+                return next;
+              })
+            }
             tone="muted"
           >
             {paidInvoices.length === 0 ? (
@@ -1254,7 +1730,7 @@ export function InvoicesPage() {
                 <thead>
                   <tr>
                     <th style={cell}>Reference</th>
-                    <th style={cell}>Organisation</th>
+                    <th style={cell}>Organisation / Objet</th>
                     <th style={cell}>Statut</th>
                     <th style={cell}>Montant HT</th>
                     <th style={cell}>Montant TTC</th>
@@ -1266,6 +1742,8 @@ export function InvoicesPage() {
                     const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
                     const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
                     const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    const objectTitle = estimateId ? estimateTitleMap.get(estimateId) ?? '' : '';
+                    const estimateReference = estimateId ? estimateReferenceMap.get(estimateId) ?? '' : '';
                     const groupIndex = paidGroupMap.get(invoice.orderId) ?? 0;
                     const isGroupStart =
                       index === 0 || paidInvoices[index - 1].orderId !== invoice.orderId;
@@ -1282,6 +1760,8 @@ export function InvoicesPage() {
                         key={invoice.id}
                         invoice={invoice}
                         organizationName={organizationName}
+                        objectTitle={objectTitle}
+                        estimateReference={estimateReference}
                         isFocused={invoice.id === focusId}
                         pendingStatus={pendingStatuses[invoice.id]}
                         isUpdating={
@@ -1294,6 +1774,7 @@ export function InvoicesPage() {
                           updateInvoiceComment.isPending && updatingCommentId === invoice.id
                         }
                         isDeleting={deletingInvoiceId === invoice.id}
+                        isCreatingCredit={creatingCreditId === invoice.id}
                         isDownloading={downloadingId === invoice.id}
                         onStatusChange={handleStatusChange}
                         onValidateStatus={handleStatusValidate}
@@ -1301,6 +1782,7 @@ export function InvoicesPage() {
                         onCommentSave={handleCommentSave}
                         onDateSave={handleDateSave}
                         onExportPdf={handleExportPdf}
+                        onCreateCredit={handleCreateCredit}
                         onDelete={handleDeleteInvoice}
                         rowStyle={rowStyle}
                         detailRowStyle={detailRowStyle}
@@ -1316,7 +1798,13 @@ export function InvoicesPage() {
               title="Archives"
               count={archivedInvoices.length}
               isOpen={showArchivedSection}
-              onToggle={() => setShowArchivedSection((prev) => !prev)}
+              onToggle={() =>
+                setShowArchivedSection((prev) => {
+                  const next = !prev;
+                  writeSectionState('invoices.showArchived', next);
+                  return next;
+                })
+              }
               tone="muted"
             >
               {archivedInvoices.length === 0 ? (
@@ -1326,7 +1814,7 @@ export function InvoicesPage() {
                   <thead>
                     <tr>
                       <th style={cell}>Reference</th>
-                      <th style={cell}>Organisation</th>
+                      <th style={cell}>Organisation / Objet</th>
                       <th style={cell}>Statut</th>
                       <th style={cell}>Montant HT</th>
                       <th style={cell}>Montant TTC</th>
@@ -1335,12 +1823,14 @@ export function InvoicesPage() {
                   </thead>
                   <tbody>
                     {archivedInvoices.map((invoice, index) => {
-                      const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
-                      const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
-                      const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
-                      const groupIndex = archivedGroupMap.get(invoice.orderId) ?? 0;
-                      const isGroupStart =
-                        index === 0 ||
+                    const estimateId = orderEstimateMap.get(invoice.orderId) ?? '';
+                    const organizationId = estimateId ? estimateOrganizationMap.get(estimateId) ?? '' : '';
+                    const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+                    const objectTitle = estimateId ? estimateTitleMap.get(estimateId) ?? '' : '';
+                    const estimateReference = estimateId ? estimateReferenceMap.get(estimateId) ?? '' : '';
+                    const groupIndex = archivedGroupMap.get(invoice.orderId) ?? 0;
+                    const isGroupStart =
+                      index === 0 ||
                         archivedInvoices[index - 1].orderId !== invoice.orderId;
                       const rowStyle = {
                         background: groupIndex % 2 === 0 ? '#ffffff' : '#f8fafc',
@@ -1352,11 +1842,13 @@ export function InvoicesPage() {
                       } as React.CSSProperties;
                       return (
                         <InvoiceRow
-                          key={invoice.id}
-                          invoice={invoice}
-                          organizationName={organizationName}
-                          isFocused={invoice.id === focusId}
-                          pendingStatus={pendingStatuses[invoice.id]}
+                        key={invoice.id}
+                        invoice={invoice}
+                        organizationName={organizationName}
+                        objectTitle={objectTitle}
+                        estimateReference={estimateReference}
+                        isFocused={invoice.id === focusId}
+                        pendingStatus={pendingStatuses[invoice.id]}
                           isUpdating={
                             (updateInvoice.isPending || unlockInvoice.isPending) &&
                             updatingId === invoice.id
@@ -1368,6 +1860,7 @@ export function InvoicesPage() {
                             updateInvoiceComment.isPending && updatingCommentId === invoice.id
                           }
                           isDeleting={deletingInvoiceId === invoice.id}
+                          isCreatingCredit={creatingCreditId === invoice.id}
                           isDownloading={downloadingId === invoice.id}
                           onStatusChange={handleStatusChange}
                           onValidateStatus={handleStatusValidate}
@@ -1375,6 +1868,7 @@ export function InvoicesPage() {
                           onCommentSave={handleCommentSave}
                           onDateSave={handleDateSave}
                           onExportPdf={handleExportPdf}
+                          onCreateCredit={handleCreateCredit}
                           onDelete={handleDeleteInvoice}
                           rowStyle={rowStyle}
                           detailRowStyle={detailRowStyle}

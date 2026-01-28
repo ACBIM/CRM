@@ -5,6 +5,7 @@ import { UserRole } from '@prisma/client';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { LockInvoiceStatusDto } from './dto/lock-invoice-status.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
+import { UpdateCreditNoteDto } from './dto/update-credit-note.dto';
 import { InvoiceDetailEntity, InvoiceEntity, InvoicesService } from './invoices.service';
 import type { AuthUser } from '../auth/auth.utils';
 import { Roles } from '../auth/roles.decorator';
@@ -42,6 +43,19 @@ export class InvoicesController {
   @Post()
   async create(@Body() payload: CreateInvoiceDto): Promise<InvoiceEntity> {
     return this.service.create(payload);
+  }
+
+  @Post(':id/credit-note')
+  async createCreditNote(@Param('id') id: string): Promise<InvoiceEntity> {
+    return this.service.createCreditNote(id);
+  }
+
+  @Put(':id/credit')
+  async updateCreditNote(
+    @Param('id') id: string,
+    @Body() payload: UpdateCreditNoteDto,
+  ): Promise<InvoiceEntity> {
+    return this.service.updateCreditNote(id, payload);
   }
 
   @Put(':id')

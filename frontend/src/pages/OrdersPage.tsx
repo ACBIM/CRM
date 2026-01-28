@@ -48,12 +48,31 @@ const parseNumber = (value: string) => {
   return Number.isFinite(result) ? result : null;
 };
 
+const readSectionState = (key: string, fallback: boolean) => {
+  if (typeof window === 'undefined') {
+    return fallback;
+  }
+  const stored = window.localStorage.getItem(key);
+  if (stored === null) {
+    return fallback;
+  }
+  return stored === 'true';
+};
+
+const writeSectionState = (key: string, value: boolean) => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.localStorage.setItem(key, value ? 'true' : 'false');
+};
+
 const roundCurrency = (value: number) => Math.round(value * 100) / 100;
 const roundPercent = (value: number) => Math.round(value * 100) / 100;
 
 type OrderCardProps = {
   order: Order;
   organizationName?: string;
+  objectTitle?: string;
   assignees: AuthUser[];
   isAdmin: boolean;
   onCreateInvoice: (orderId: string) => Promise<void>;
@@ -84,6 +103,7 @@ type LineSituationSummary = {
 function OrderCard({
   order,
   organizationName,
+  objectTitle,
   assignees,
   isAdmin,
   onCreateInvoice,
@@ -476,6 +496,7 @@ function OrderCard({
           {organizationName ? (
             <p style={{ margin: '2px 0 0', color: '#64748b', fontSize: 12 }}>{organizationName}</p>
           ) : null}
+          {objectTitle ? <p style={{ margin: 0 }}>{objectTitle}</p> : null}
           <div style={{ marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <span
               style={{
@@ -1029,6 +1050,10 @@ export function OrdersPage() {
     () => new Map(estimates.map((estimate) => [estimate.id, estimate.organizationId])),
     [estimates],
   );
+  const estimateTitleMap = useMemo(
+    () => new Map(estimates.map((estimate) => [estimate.id, estimate.title])),
+    [estimates],
+  );
   const organizationMap = useMemo(
     () => new Map(organizations.map((org) => [org.id, org.name])),
     [organizations],
@@ -1051,6 +1076,7 @@ export function OrdersPage() {
       if (!showArchived && order.archivedAt) {
         return false;
       }
+      const estimateId = order.estimateId;
       const organizationId = estimateOrganizationMap.get(order.estimateId) ?? '';
       if (filterOrganizationId && organizationId !== filterOrganizationId) {
         return false;
@@ -1069,9 +1095,10 @@ export function OrdersPage() {
       }
       if (search) {
         const organizationName = organizationId ? organizationMap.get(organizationId) ?? '' : '';
+        const objectTitle = estimateId ? estimateTitleMap.get(estimateId) ?? '' : '';
         const haystack = `${order.reference} ${organizationName} ${order.totalHT.toFixed(
           2,
-        )}`.toLowerCase();
+        )} ${objectTitle}`.toLowerCase();
         if (!haystack.includes(search)) {
           return false;
         }
@@ -1100,6 +1127,7 @@ export function OrdersPage() {
     return sorted;
   }, [
     estimateOrganizationMap,
+    estimateTitleMap,
     organizationMap,
     orders,
     filterEndDate,
@@ -1141,10 +1169,12 @@ export function OrdersPage() {
     () => filteredOrders.filter((order) => Boolean(order.archivedAt)),
     [filteredOrders],
   );
-  const [showActive, setShowActive] = useState(false);
-  const [showSituation, setShowSituation] = useState(false);
-  const [showInvoiced, setShowInvoiced] = useState(false);
-  const [showArchivedSection, setShowArchivedSection] = useState(false);
+  const [showActive, setShowActive] = useState(() => readSectionState('orders.showActive', false));
+  const [showSituation, setShowSituation] = useState(() => readSectionState('orders.showSituation', false));
+  const [showInvoiced, setShowInvoiced] = useState(() => readSectionState('orders.showInvoiced', false));
+  const [showArchivedSection, setShowArchivedSection] = useState(() =>
+    readSectionState('orders.showArchived', false),
+  );
 
   useEffect(() => {
     if (!focusId) {
@@ -1152,15 +1182,19 @@ export function OrdersPage() {
     }
     if (activeOrders.some((order) => order.id === focusId)) {
       setShowActive(true);
+      writeSectionState('orders.showActive', true);
     }
     if (situationOrders.some((order) => order.id === focusId)) {
       setShowSituation(true);
+      writeSectionState('orders.showSituation', true);
     }
     if (invoicedOrders.some((order) => order.id === focusId)) {
       setShowInvoiced(true);
+      writeSectionState('orders.showInvoiced', true);
     }
     if (archivedOrders.some((order) => order.id === focusId)) {
       setShowArchivedSection(true);
+      writeSectionState('orders.showArchived', true);
     }
   }, [focusId, activeOrders, situationOrders, invoicedOrders, archivedOrders]);
 
@@ -1259,7 +1293,13 @@ export function OrdersPage() {
             title="Commandes actives"
             count={activeOrders.length}
             isOpen={showActive}
-            onToggle={() => setShowActive((prev) => !prev)}
+            onToggle={() =>
+              setShowActive((prev) => {
+                const next = !prev;
+                writeSectionState('orders.showActive', next);
+                return next;
+              })
+            }
           >
             {activeOrders.length === 0 ? (
               <p>Aucune commande active.</p>
@@ -1272,6 +1312,7 @@ export function OrdersPage() {
                     organizationName={
                       organizationMap.get(estimateOrganizationMap.get(order.estimateId) ?? '') ?? ''
                     }
+                    objectTitle={estimateTitleMap.get(order.estimateId) ?? ''}
                     assignees={assignees}
                     isAdmin={isAdmin}
                     onCreateInvoice={handleCreateInvoice}
@@ -1292,7 +1333,13 @@ export function OrdersPage() {
             title="Commandes avec situation"
             count={situationOrders.length}
             isOpen={showSituation}
-            onToggle={() => setShowSituation((prev) => !prev)}
+            onToggle={() =>
+              setShowSituation((prev) => {
+                const next = !prev;
+                writeSectionState('orders.showSituation', next);
+                return next;
+              })
+            }
           >
             {situationOrders.length === 0 ? (
               <p>Aucune commande en situation.</p>
@@ -1305,6 +1352,7 @@ export function OrdersPage() {
                     organizationName={
                       organizationMap.get(estimateOrganizationMap.get(order.estimateId) ?? '') ?? ''
                     }
+                    objectTitle={estimateTitleMap.get(order.estimateId) ?? ''}
                     assignees={assignees}
                     isAdmin={isAdmin}
                     onCreateInvoice={handleCreateInvoice}
@@ -1325,7 +1373,13 @@ export function OrdersPage() {
             title="Commandes facturees"
             count={invoicedOrders.length}
             isOpen={showInvoiced}
-            onToggle={() => setShowInvoiced((prev) => !prev)}
+            onToggle={() =>
+              setShowInvoiced((prev) => {
+                const next = !prev;
+                writeSectionState('orders.showInvoiced', next);
+                return next;
+              })
+            }
             tone="muted"
           >
             {invoicedOrders.length === 0 ? (
@@ -1339,6 +1393,7 @@ export function OrdersPage() {
                     organizationName={
                       organizationMap.get(estimateOrganizationMap.get(order.estimateId) ?? '') ?? ''
                     }
+                    objectTitle={estimateTitleMap.get(order.estimateId) ?? ''}
                     assignees={assignees}
                     isAdmin={isAdmin}
                     onCreateInvoice={handleCreateInvoice}
@@ -1359,7 +1414,13 @@ export function OrdersPage() {
               title="Archives"
               count={archivedOrders.length}
               isOpen={showArchivedSection}
-              onToggle={() => setShowArchivedSection((prev) => !prev)}
+              onToggle={() =>
+                setShowArchivedSection((prev) => {
+                  const next = !prev;
+                  writeSectionState('orders.showArchived', next);
+                  return next;
+                })
+              }
               tone="muted"
             >
               {archivedOrders.length === 0 ? (
@@ -1373,6 +1434,7 @@ export function OrdersPage() {
                       organizationName={
                         organizationMap.get(estimateOrganizationMap.get(order.estimateId) ?? '') ?? ''
                       }
+                      objectTitle={estimateTitleMap.get(order.estimateId) ?? ''}
                       assignees={assignees}
                       isAdmin={isAdmin}
                       onCreateInvoice={handleCreateInvoice}

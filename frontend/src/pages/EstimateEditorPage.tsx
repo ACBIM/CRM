@@ -13,6 +13,9 @@ type LineInput = {
   id: string;
   kind: LineKind;
   catalogItemId: string;
+  superCategoryId: string;
+  catalogCategoryFilter: string;
+  catalogSearch: string;
   label: string;
   description: string;
   unit: CatalogItem['unit'];
@@ -27,6 +30,7 @@ type LineInput = {
 
 type NormalizedLine = {
   catalogItemId?: string;
+  superCategoryId?: string;
   label: string;
   description?: string;
   unit: CatalogItem['unit'];
@@ -63,6 +67,9 @@ const createCatalogLine = (catalogItemId?: string): LineInput => ({
   id: createLineId(),
   kind: 'catalog',
   catalogItemId: catalogItemId ?? '',
+  superCategoryId: '',
+  catalogCategoryFilter: '',
+  catalogSearch: '',
   label: '',
   description: '',
   unit: 'FORFAIT',
@@ -79,6 +86,9 @@ const createFreeLine = (): LineInput => ({
   id: createLineId(),
   kind: 'free',
   catalogItemId: '',
+  superCategoryId: '',
+  catalogCategoryFilter: '',
+  catalogSearch: '',
   label: '',
   description: '',
   unit: 'FORFAIT',
@@ -94,6 +104,7 @@ const createFreeLine = (): LineInput => ({
 const isBlankFreeLine = (line: LineInput) =>
   line.kind === 'free' &&
   !line.catalogItemId &&
+  !line.superCategoryId &&
   !line.label.trim() &&
   !line.description.trim() &&
   !line.unitPrice.trim() &&
@@ -151,6 +162,23 @@ const buildTitle = (lines: NormalizedLine[]) => {
   return `Proposition multi (${lines.length} lignes)`;
 };
 
+const formatCatalogLabel = (item: CatalogItem) => {
+  const stars = '*'.repeat(item.starRating ?? 0);
+  return stars ? `${stars} ${item.label}` : item.label;
+};
+
+const normalizeSearch = (value: string) =>
+  value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+const getSearchTokens = (value: string) =>
+  normalizeSearch(value)
+    .split(/[\s,]+/)
+    .map((token) => token.trim())
+    .filter(Boolean);
+
 export function EstimateEditorPage() {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
@@ -162,6 +190,10 @@ export function EstimateEditorPage() {
   const { data: catalog = [] } = useQuery({
     queryKey: ['catalog'],
     queryFn: () => ApiClient.getCatalog(),
+  });
+  const { data: catalogCategories = [] } = useQuery({
+    queryKey: ['catalog-categories'],
+    queryFn: () => ApiClient.getCatalogCategories(),
   });
   const { data: orders = [], isLoading: ordersLoading } = useQuery({
     queryKey: ['orders'],
@@ -178,6 +210,7 @@ export function EstimateEditorPage() {
   const [isDownloading, setIsDownloading] = useState(false);
   const [note, setNote] = useState('');
   const [subject, setSubject] = useState('');
+  const [objectComment, setObjectComment] = useState('');
   const [issueDate, setIssueDate] = useState('');
   const [subcontractAmount, setSubcontractAmount] = useState('');
   const [discountPercent, setDiscountPercent] = useState('');
@@ -185,6 +218,31 @@ export function EstimateEditorPage() {
   const estimate = editingId ? estimates.find((item) => item.id === editingId) : undefined;
   const isLocked = Boolean(editingId && orders.some((order) => order.estimateId === editingId));
   const catalogMap = useMemo(() => new Map(catalog.map((item) => [item.id, item])), [catalog]);
+  const sortedCatalog = useMemo(
+    () =>
+      [...catalog].sort((a, b) => {
+        const aStars = a.starRating ?? 0;
+        const bStars = b.starRating ?? 0;
+        if (aStars !== bStars) {
+          return bStars - aStars;
+        }
+        return a.label.localeCompare(b.label);
+      }),
+    [catalog],
+  );
+  const filterCatalogItems = (categoryId: string, search: string) => {
+    const tokens = getSearchTokens(search);
+    return sortedCatalog.filter((item) => {
+      if (categoryId && item.categoryId !== categoryId) {
+        return false;
+      }
+      if (tokens.length === 0) {
+        return true;
+      }
+      const haystack = normalizeSearch(`${item.label} ${item.description ?? ''}`);
+      return tokens.every((token) => haystack.includes(token));
+    });
+  };
 
   useEffect(() => {
     if (isEditing) {
@@ -222,6 +280,9 @@ export function EstimateEditorPage() {
         id: createLineId(),
         kind,
         catalogItemId: shouldKeepCatalog ? line.catalogItemId ?? '' : '',
+        superCategoryId: line.superCategoryId ?? '',
+        catalogCategoryFilter: '',
+        catalogSearch: '',
         label: line.label,
         description: line.description ?? '',
         unit: line.unit,
@@ -238,6 +299,7 @@ export function EstimateEditorPage() {
     setInitializedId(estimate.id);
     setNote(estimate.notes ?? '');
     setSubject(estimate.title ?? '');
+    setObjectComment(estimate.objectComment ?? '');
     setIssueDate(formatDateInput(estimate.issueDate));
     setSubcontractAmount(
       estimate.subcontractAmount !== undefined ? estimate.subcontractAmount.toString() : '',
@@ -254,7 +316,8 @@ export function EstimateEditorPage() {
     }
     if (lines.length === 0) {
       if (catalog.length > 0) {
-        setLines([createCatalogLine(catalog[0].id)]);
+        const firstId = sortedCatalog[0]?.id ?? catalog[0].id;
+        setLines([createCatalogLine(firstId)]);
       } else {
         setLines([createFreeLine()]);
       }
@@ -262,10 +325,11 @@ export function EstimateEditorPage() {
       return;
     }
     if (catalog.length > 0 && lines.length === 1 && isBlankFreeLine(lines[0])) {
-      setLines([createCatalogLine(catalog[0].id)]);
+      const firstId = sortedCatalog[0]?.id ?? catalog[0].id;
+      setLines([createCatalogLine(firstId)]);
       setShowValidation(false);
     }
-  }, [catalog, isEditing, lines]);
+  }, [catalog, sortedCatalog, isEditing, lines]);
 
   useEffect(() => {
     if (!isEditing) {
@@ -337,6 +401,7 @@ export function EstimateEditorPage() {
         normalizedLines.push({
           label,
           description: description || undefined,
+          superCategoryId: line.superCategoryId || undefined,
           unit: line.unit,
           unitPrice: 0,
           quantity,
@@ -368,6 +433,7 @@ export function EstimateEditorPage() {
       normalizedLines.push({
         label,
         description: description || undefined,
+        superCategoryId: line.superCategoryId || undefined,
         unit: line.unit,
         unitPrice: unitPriceValue,
         quantity,
@@ -437,7 +503,8 @@ export function EstimateEditorPage() {
   };
 
   const handleAddCatalogLine = () => {
-    setLines((current) => [...current, createCatalogLine(catalog[0]?.id)]);
+    const firstId = sortedCatalog[0]?.id ?? catalog[0]?.id;
+    setLines((current) => [...current, createCatalogLine(firstId)]);
   };
 
   const handleAddFreeLine = () => {
@@ -493,6 +560,7 @@ export function EstimateEditorPage() {
       return;
     }
     const issueDateValue = issueDate.trim() ? issueDate : undefined;
+    const objectCommentValue = objectComment.trim();
 
     const resolvedTitle = subject.trim() || buildTitle(preview.normalizedLines);
     setIsSubmitting(true);
@@ -502,6 +570,7 @@ export function EstimateEditorPage() {
           id: editingId,
           data: {
             title: resolvedTitle,
+            objectComment: objectCommentValue || undefined,
             notes: note,
             lines: preview.normalizedLines,
             subcontractAmount: subcontractValue,
@@ -513,6 +582,7 @@ export function EstimateEditorPage() {
         await createEstimate({
           organizationId,
           title: resolvedTitle,
+          objectComment: objectCommentValue || undefined,
           notes: note,
           lines: preview.normalizedLines,
           subcontractAmount: subcontractValue,
@@ -627,12 +697,21 @@ export function EstimateEditorPage() {
             />
           </label>
           <label style={{ maxWidth: 520 }}>
+            Commentaire (visible sur devis)
+            <textarea
+              value={objectComment}
+              onChange={(event) => setObjectComment(event.target.value)}
+              rows={2}
+              placeholder="Ce commentaire s'affichera sous l'objet sur le devis et la facture."
+            />
+          </label>
+          <label style={{ maxWidth: 520 }}>
             Notes
             <textarea
               value={note}
               onChange={(event) => setNote(event.target.value)}
               rows={4}
-              placeholder="Notes internes ou conditions particulieres."
+              placeholder="Notes internes (affichees en fin de devis apres les articles)."
             />
           </label>
         </div>
@@ -655,6 +734,19 @@ export function EstimateEditorPage() {
             const isInvalid = showValidation && preview.invalidLineIds.has(line.id);
             const lineTotal = preview.lineTotals[line.id];
             const catalogItem = line.kind === 'catalog' ? catalogMap.get(line.catalogItemId) : undefined;
+            const lineCatalog = filterCatalogItems(
+              line.catalogCategoryFilter,
+              line.catalogSearch,
+            );
+            const catalogOptions =
+              line.kind === 'catalog'
+                ? (() => {
+                    if (catalogItem && !lineCatalog.some((item) => item.id === catalogItem.id)) {
+                      return [catalogItem, ...lineCatalog];
+                    }
+                    return lineCatalog;
+                  })()
+                : [];
 
             return (
               <div
@@ -690,6 +782,40 @@ export function EstimateEditorPage() {
 
                 {line.kind === 'catalog' ? (
                   <div style={{ display: 'grid', gap: 8 }}>
+                    <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                      <label>
+                        Filtrer par super categorie
+                        <select
+                          value={line.catalogCategoryFilter}
+                          onChange={(event) =>
+                            handleLineChange(line.id, {
+                              catalogCategoryFilter: event.target.value,
+                              catalogItemId: '',
+                            })
+                          }
+                        >
+                          <option value="">Toutes</option>
+                          {catalogCategories.map((category) => (
+                            <option key={category.id} value={category.id}>
+                              {category.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label style={{ minWidth: 240 }}>
+                        Recherche article (nom ou description)
+                        <input
+                          value={line.catalogSearch}
+                          onChange={(event) =>
+                            handleLineChange(line.id, {
+                              catalogSearch: event.target.value,
+                              catalogItemId: '',
+                            })
+                          }
+                          placeholder="Ex: scan, drone, ortho..."
+                        />
+                      </label>
+                    </div>
                     <label>
                       Article catalogue
                       <select
@@ -704,9 +830,9 @@ export function EstimateEditorPage() {
                         }}
                       >
                         <option value="">Selectionner</option>
-                        {catalog.map((item) => (
+                        {catalogOptions.map((item) => (
                           <option key={item.id} value={item.id}>
-                            {item.label}
+                            {formatCatalogLabel(item)}
                           </option>
                         ))}
                       </select>
@@ -776,6 +902,22 @@ export function EstimateEditorPage() {
                         }
                         placeholder="Visible dans le devis client."
                       />
+                    </label>
+                    <label style={{ maxWidth: 260 }}>
+                      Super categorie
+                      <select
+                        value={line.superCategoryId}
+                        onChange={(event) =>
+                          handleLineChange(line.id, { superCategoryId: event.target.value })
+                        }
+                      >
+                        <option value="">Autres</option>
+                        {catalogCategories.map((category) => (
+                          <option key={category.id} value={category.id}>
+                            {category.name}
+                          </option>
+                        ))}
+                      </select>
                     </label>
                     <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                       <label>

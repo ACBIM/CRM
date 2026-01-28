@@ -1,19 +1,21 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { PDFDocument, PDFFont, PDFPage, rgb, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFFont, PDFPage, rgb, StandardFonts, degrees } from 'pdf-lib';
 import {
   BillingMode as PrismaBillingMode,
   Invoice,
   Organization,
   InvoiceKind as PrismaInvoiceKind,
   InvoiceStatus as PrismaInvoiceStatus,
+  DocumentSequenceType,
   Prisma,
 } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
+import { UpdateCreditNoteDto } from './dto/update-credit-note.dto';
 import { InvoiceStatus } from './invoices.types';
 
 type SituationMode = 'LINES' | 'GLOBAL';
@@ -50,6 +52,11 @@ const FONT_SIZE_AMOUNT_LABEL = 9.5;
 const FONT_SIZE_AMOUNT_VALUE = 9.5;
 const FONT_SIZE_RECAP_TITLE = 9.5;
 const FONT_SIZE_FOOTER = 8;
+const FONT_SIZE_SUBJECT = 11;
+const FONT_SIZE_SUBJECT_COMMENT = 9.5;
+const SUBJECT_BLOCK_GAP_CM = 0.25;
+const SUBJECT_COMMENT_GAP_CM = 0.2;
+const round2 = (value: number) => Math.round(value * 100) / 100;
 
 export interface InvoiceSituationLineEntity {
   lineId: string;
@@ -77,6 +84,9 @@ export interface InvoiceEntity {
   statusLocked: boolean;
   statusLockedAt?: string;
   statusLockedById?: string;
+  legalNumber?: string;
+  legalYear?: number;
+  legalIndex?: number;
   amountHT: number;
   amountTTC: number;
   issueDate?: string;
@@ -123,10 +133,25 @@ export interface InvoiceDetailEntity extends InvoiceEntity {
     organizationId: string;
   };
   lines: InvoiceLineEntity[];
+  credit?: {
+    sourceReference: string;
+    sourceLegalNumber?: string | null;
+    mode: SituationMode;
+    percent?: number;
+    lines: Array<{
+      id: string;
+      label: string;
+      totalHT: number;
+      alreadyCreditedPercent: number;
+      currentPercent: number;
+      remainingPercent: number;
+    }>;
+  };
 }
 
 type InvoicePdfSource = Prisma.InvoiceGetPayload<{
   include: {
+    creditedInvoice: true;
     order: {
       include: {
         estimate: {
@@ -178,6 +203,16 @@ interface PdfInvoiceLayout {
   totalsLayout: PdfTotalsLayout;
   totalsPageIndex: number;
   totalsStartYcm: number;
+  subjectLines: string[];
+  commentLines: string[];
+  subjectBlockHeightCm: number;
+}
+
+interface BaseInvoiceLine {
+  id: string;
+  label: string;
+  totalHT: number;
+  hidePrice: boolean;
 }
 
 @Injectable()
@@ -207,6 +242,7 @@ export class InvoicesService {
     const invoice = await this.prisma.invoice.findUnique({
       where: { id },
       include: {
+        creditedInvoice: true,
         order: {
           include: {
             estimate: {
@@ -277,6 +313,12 @@ export class InvoicesService {
       };
     });
 
+    const creditInfo = await this.buildCreditNoteInfo(
+      invoice,
+      invoice.order.estimate.lines,
+      situationPayload,
+    );
+
     return {
       ...this.toEntity(invoice),
       order: {
@@ -290,13 +332,15 @@ export class InvoicesService {
         organizationId: invoice.order.estimate.organizationId,
       },
       lines,
+      credit: creditInfo ?? undefined,
     };
   }
 
   async getPdf(id: string): Promise<{ filename: string; buffer: Buffer }> {
-    const invoice = await this.prisma.invoice.findUnique({
+    const found = await this.prisma.invoice.findUnique({
       where: { id },
       include: {
+        creditedInvoice: true,
         order: {
           include: {
             estimate: {
@@ -310,14 +354,52 @@ export class InvoicesService {
         },
       },
     });
-    if (!invoice) {
+    if (!found) {
       throw new NotFoundException('Facture introuvable');
     }
 
+    const invoice =
+      found.status === PrismaInvoiceStatus.SENT && !found.issueDate
+        ? await this.prisma.invoice.update({
+            where: { id },
+            data: {
+              issueDate: new Date(),
+              dueDate: found.dueDate ?? addDays(new Date(), getInvoiceDueOffsetDays(found)),
+            },
+            include: {
+              creditedInvoice: true,
+              order: {
+                include: {
+                  estimate: {
+                    include: {
+                      organization: true,
+                      lines: { include: { catalogItem: true } },
+                    },
+                  },
+                  invoices: true,
+                },
+              },
+            },
+          })
+        : found;
+
     const buffer = await this.buildInvoicePdf(invoice);
-    const safeReference = invoice.reference.replace(/[^a-zA-Z0-9-_]+/g, '-');
+    const displayReference = invoice.legalNumber ?? invoice.reference;
+    const safeReference = displayReference.replace(/[^a-zA-Z0-9-_]+/g, '-');
+    const prefix = (() => {
+      switch (invoice.kind) {
+        case PrismaInvoiceKind.CREDIT_NOTE:
+          return 'ACBIM_Avoir';
+        case PrismaInvoiceKind.SITUATION:
+          return 'ACBIM_Situation';
+        case PrismaInvoiceKind.SOLDE:
+          return 'ACBIM_Solde';
+        default:
+          return 'ACBIM_Facture';
+      }
+    })();
     return {
-      filename: `facture-${safeReference}.pdf`,
+      filename: `${prefix}-${safeReference}.pdf`,
       buffer,
     };
   }
@@ -395,10 +477,6 @@ export class InvoicesService {
             })),
           });
         }
-
-        await tx.task.deleteMany({
-          where: { orderId: order.id },
-        });
 
         return created;
       });
@@ -588,16 +666,139 @@ export class InvoicesService {
         });
       }
 
-      if (kind !== PrismaInvoiceKind.SITUATION) {
-        await tx.task.deleteMany({
-          where: { orderId: order.id },
-        });
-      }
-
       return created;
     });
 
     return this.toEntity(invoice);
+  }
+
+  async createCreditNote(sourceInvoiceId: string): Promise<InvoiceEntity> {
+    const source = await this.prisma.invoice.findUnique({
+      where: { id: sourceInvoiceId },
+      include: {
+        order: {
+          include: {
+            invoices: true,
+            estimate: {
+              include: {
+                lines: { include: { catalogItem: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!source) {
+      throw new NotFoundException('Facture introuvable');
+    }
+    if ((source.kind ?? PrismaInvoiceKind.STANDARD) === PrismaInvoiceKind.CREDIT_NOTE) {
+      throw new BadRequestException('Impossible de creer un avoir sur un avoir.');
+    }
+    const order = source.order;
+    const creditIndex =
+      order.invoices.filter(
+        (invoice) => (invoice.kind ?? PrismaInvoiceKind.STANDARD) === PrismaInvoiceKind.CREDIT_NOTE,
+      ).length + 1;
+    const reference = buildInvoiceReference(order.reference, PrismaInvoiceKind.CREDIT_NOTE, creditIndex);
+    const baseLines = this.resolveBaseLineTotals(
+      order.estimate.lines,
+      source.kind ?? PrismaInvoiceKind.STANDARD,
+      source.situationPayload,
+    );
+    const fullSelection = baseLines
+      .filter((line) => !line.hidePrice)
+      .map((line) => ({ lineId: line.id, percent: 100 }));
+    const { payload: situationPayload, amountHT, amountTTC } = this.buildCreditNotePayload(
+      baseLines,
+      fullSelection,
+      new Map(),
+      'GLOBAL',
+      100,
+    );
+    const invoice = await this.prisma.invoice.create({
+      data: {
+        orderId: order.id,
+        reference,
+        kind: PrismaInvoiceKind.CREDIT_NOTE,
+        status: PrismaInvoiceStatus.DRAFT,
+        creditedInvoiceId: source.id,
+        amountHT,
+        amountTTC,
+          situationPayload: situationPayload as unknown as Prisma.InputJsonValue,
+      },
+    });
+    return this.toEntity(invoice);
+  }
+
+  async updateCreditNote(id: string, payload: UpdateCreditNoteDto): Promise<InvoiceEntity> {
+    const invoice = await this.prisma.invoice.findUnique({
+      where: { id },
+      include: {
+        creditedInvoice: true,
+        order: {
+          include: {
+            estimate: {
+              include: {
+                lines: { include: { catalogItem: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!invoice) {
+      throw new NotFoundException('Facture introuvable');
+    }
+    if ((invoice.kind ?? PrismaInvoiceKind.STANDARD) !== PrismaInvoiceKind.CREDIT_NOTE) {
+      throw new BadRequestException('Cette facture n est pas un avoir.');
+    }
+    if (!invoice.creditedInvoiceId || !invoice.creditedInvoice) {
+      throw new BadRequestException('Aucune facture liee a cet avoir.');
+    }
+    const source = invoice.creditedInvoice;
+    if ((source.kind ?? PrismaInvoiceKind.STANDARD) === PrismaInvoiceKind.CREDIT_NOTE) {
+      throw new BadRequestException('Impossible de creditier un avoir.');
+    }
+
+    const baseLines = this.resolveBaseLineTotals(
+      invoice.order.estimate.lines,
+      source.kind ?? PrismaInvoiceKind.STANDARD,
+      source.situationPayload,
+    );
+
+    const existingCredits = await this.prisma.invoice.findMany({
+      where: {
+        creditedInvoiceId: source.id,
+        kind: PrismaInvoiceKind.CREDIT_NOTE,
+        NOT: { id: invoice.id },
+      },
+    });
+    const alreadyCreditedMap = this.aggregateCreditPercents(existingCredits);
+    const mode: SituationMode = payload.mode ?? 'LINES';
+    const globalPercent = payload.percent;
+
+    if (mode === 'GLOBAL' && (globalPercent === undefined || globalPercent <= 0)) {
+      throw new BadRequestException('Pourcentage global invalide.');
+    }
+
+    const selection = payload.lines ?? [];
+    const { payload: situationPayload, amountHT, amountTTC } = this.buildCreditNotePayload(
+      baseLines,
+      selection,
+      alreadyCreditedMap,
+      mode,
+      globalPercent,
+    );
+
+    const updated = await this.prisma.invoice.update({
+      where: { id },
+      data: {
+        amountHT,
+        amountTTC,
+        situationPayload: situationPayload as unknown as Prisma.InputJsonValue,
+      },
+    });
+    return this.toEntity(updated);
   }
 
   async update(id: string, payload: UpdateInvoiceDto): Promise<InvoiceEntity> {
@@ -612,40 +813,58 @@ export class InvoicesService {
       throw new BadRequestException('Facture verrouillee');
     }
 
-    const data: Prisma.InvoiceUpdateInput = {};
-    if (payload.status) {
-      data.status = payload.status as PrismaInvoiceStatus;
-      if (
-        payload.status === PrismaInvoiceStatus.SENT &&
-        existing.status !== PrismaInvoiceStatus.SENT
-      ) {
-        data.sentAt = new Date();
+    const invoice = await this.prisma.$transaction(async (tx) => {
+      const data: Prisma.InvoiceUpdateInput = {};
+      const nextStatus = payload.status ? (payload.status as PrismaInvoiceStatus) : existing.status;
+      const isSending =
+        nextStatus === PrismaInvoiceStatus.SENT && existing.status !== PrismaInvoiceStatus.SENT;
+      let issueDate = existing.issueDate;
+
+      if (payload.issueDate) {
+        issueDate = new Date(payload.issueDate);
+        data.issueDate = issueDate;
+      } else if (isSending && !issueDate) {
+        issueDate = new Date();
+        data.issueDate = issueDate;
       }
-    }
-    if (payload.issueDate) {
-      const issueDate = new Date(payload.issueDate);
-      data.issueDate = issueDate;
-      if (!payload.dueDate) {
+
+      if (payload.status) {
+        data.status = nextStatus;
+        if (isSending) {
+          data.sentAt = new Date();
+        }
+      }
+
+      if (payload.dueDate) {
+        data.dueDate = new Date(payload.dueDate);
+      } else if (issueDate && (payload.issueDate || isSending) && !payload.dueDate) {
         const offsetDays = getInvoiceDueOffsetDays(existing);
         data.dueDate = addDays(issueDate, offsetDays);
       }
-    }
-    if (payload.dueDate) {
-      data.dueDate = new Date(payload.dueDate);
-    }
-    if (payload.amountHT !== undefined) {
-      data.amountHT = payload.amountHT;
-      data.amountTTC = Math.round(payload.amountHT * 1.2 * 100) / 100;
-    }
-    if (payload.comment !== undefined) {
-      const trimmed = payload.comment.trim();
-      data.comment = trimmed ? trimmed : null;
-    }
 
-    const invoice = await this.prisma.invoice.update({
-      where: { id },
-      data,
+      if (payload.amountHT !== undefined) {
+        data.amountHT = payload.amountHT;
+        data.amountTTC = Math.round(payload.amountHT * 1.2 * 100) / 100;
+      }
+      if (payload.comment !== undefined) {
+        const trimmed = payload.comment.trim();
+        data.comment = trimmed ? trimmed : null;
+      }
+
+      if (isSending && !existing.legalNumber && issueDate) {
+        const { legalNumber, legalYear, legalIndex } = await this.assignLegalNumber(
+          tx,
+          existing,
+          issueDate,
+        );
+        data.legalNumber = legalNumber;
+        data.legalYear = legalYear;
+        data.legalIndex = legalIndex;
+      }
+
+      return tx.invoice.update({ where: { id }, data });
     });
+
     return this.toEntity(invoice);
   }
 
@@ -653,6 +872,13 @@ export class InvoicesService {
     const invoice = await this.prisma.invoice.findUnique({ where: { id } });
     if (!invoice) {
       throw new NotFoundException('Facture introuvable');
+    }
+    if (
+      invoice.status === PrismaInvoiceStatus.SENT ||
+      invoice.status === PrismaInvoiceStatus.REMIND ||
+      invoice.status === PrismaInvoiceStatus.PAID
+    ) {
+      throw new BadRequestException('Suppression impossible apres emission.');
     }
 
     await this.prisma.$transaction([
@@ -672,19 +898,45 @@ export class InvoicesService {
       throw new BadRequestException('Statut deja valide');
     }
 
-    const invoice = await this.prisma.invoice.update({
-      where: { id },
-      data: {
-        status: status as PrismaInvoiceStatus,
-        sentAt:
-          status === PrismaInvoiceStatus.SENT && existing.status !== PrismaInvoiceStatus.SENT
-            ? new Date()
-            : existing.sentAt,
+    const invoice = await this.prisma.$transaction(async (tx) => {
+      const targetStatus = status as PrismaInvoiceStatus;
+      const isSending =
+        targetStatus === PrismaInvoiceStatus.SENT && existing.status !== PrismaInvoiceStatus.SENT;
+      let issueDate = existing.issueDate;
+      const data: Prisma.InvoiceUpdateInput = {
+        status: targetStatus,
         statusLocked: true,
         statusLockedAt: new Date(),
-        statusLockedById: actorId,
-      },
+        statusLockedBy: { connect: { id: actorId } },
+      };
+
+      if (isSending) {
+        data.sentAt = new Date();
+        if (!issueDate) {
+          issueDate = new Date();
+          data.issueDate = issueDate;
+        }
+        if (issueDate && !existing.dueDate) {
+          const offsetDays = getInvoiceDueOffsetDays(existing);
+          data.dueDate = addDays(issueDate, offsetDays);
+        }
+        if (!existing.legalNumber && issueDate) {
+          const { legalNumber, legalYear, legalIndex } = await this.assignLegalNumber(
+            tx,
+            existing,
+            issueDate,
+          );
+          data.legalNumber = legalNumber;
+          data.legalYear = legalYear;
+          data.legalIndex = legalIndex;
+        }
+      } else {
+        data.sentAt = existing.sentAt;
+      }
+
+      return tx.invoice.update({ where: { id }, data });
     });
+
     return this.toEntity(invoice);
   }
 
@@ -702,7 +954,7 @@ export class InvoicesService {
       data: {
         statusLocked: false,
         statusLockedAt: null,
-        statusLockedById: null,
+        statusLockedBy: { disconnect: true },
       },
     });
     return this.toEntity(invoice);
@@ -747,6 +999,8 @@ export class InvoicesService {
     const layout = this.buildInvoicePdfLayout(invoice, fontRegular, fontBold);
     const contentPages = layout.pages.length;
     const totalPages = contentPages + 1;
+    const needsDraftWatermark =
+      invoice.status === PrismaInvoiceStatus.DRAFT || invoice.status === PrismaInvoiceStatus.TO_SEND;
 
     for (let pageIndex = 0; pageIndex < contentPages; pageIndex += 1) {
       const baseDoc = pageIndex === 0 ? templates.page1 : templates.page2;
@@ -761,11 +1015,23 @@ export class InvoicesService {
         fontRegular,
         fontBold,
       );
+      if (needsDraftWatermark) {
+        this.drawDraftWatermark(templatePage, fontBold);
+      }
     }
 
     const [bankPage] = await pdfDoc.copyPages(templates.bank, [0]);
     pdfDoc.addPage(bankPage);
-    this.drawFooterText(bankPage, invoice.reference, totalPages - 1, totalPages, fontRegular);
+    this.drawFooterText(
+      bankPage,
+      invoice.legalNumber ?? invoice.reference,
+      totalPages - 1,
+      totalPages,
+      fontRegular,
+    );
+    if (needsDraftWatermark) {
+      this.drawDraftWatermark(bankPage, fontBold);
+    }
 
     const pdfBytes = await pdfDoc.save();
     return Buffer.from(pdfBytes);
@@ -800,6 +1066,32 @@ export class InvoicesService {
     const articleWidthPt = cmToPt(PAGE1_CONTENT.width - TOTALS_COLUMN_WIDTH_CM);
     const tableHeaderHeightCm = lineHeightCm(FONT_SIZE_TABLE_HEADER) + TABLE_HEADER_PADDING_BOTTOM_CM;
     const currency = invoice.order.estimate.currency || 'EUR';
+    const subjectText = invoice.order.estimate.title?.trim() || '';
+    const subjectLabel = subjectText ? `Objet : ${subjectText}` : 'Objet :';
+    const subjectLines = wrapText(subjectLabel, fontBold, FONT_SIZE_SUBJECT, cmToPt(PAGE1_CONTENT.width));
+    const commentSource = invoice.comment?.trim() ?? '';
+    const commentLabel = commentSource ? `Commentaire : ${commentSource}` : '';
+    const commentLines = commentLabel
+      ? wrapMultilineText(
+          commentLabel,
+          fontRegular,
+          FONT_SIZE_SUBJECT_COMMENT,
+          cmToPt(PAGE1_CONTENT.width),
+        )
+      : [];
+    let subjectBlockHeightCm = subjectLines.length * lineHeightCm(FONT_SIZE_SUBJECT);
+    if (commentLines.length) {
+      subjectBlockHeightCm += SUBJECT_COMMENT_GAP_CM;
+      subjectBlockHeightCm += commentLines.length * lineHeightCm(FONT_SIZE_SUBJECT_COMMENT);
+    }
+    subjectBlockHeightCm += SUBJECT_BLOCK_GAP_CM;
+
+    const page1Content = {
+      x: PAGE1_CONTENT.x,
+      y: PAGE1_CONTENT.y + subjectBlockHeightCm,
+      width: PAGE1_CONTENT.width,
+      height: PAGE1_CONTENT.height - subjectBlockHeightCm,
+    };
     const lines = this.resolveInvoiceLines(invoice);
     const blocks = lines.map((line) =>
       this.buildInvoiceArticleBlock(line, articleWidthPt, fontBold, currency),
@@ -810,7 +1102,7 @@ export class InvoicesService {
     pages.push(currentPage);
 
     for (const block of blocks) {
-      const content = pageIndex === 0 ? PAGE1_CONTENT : PAGE2_CONTENT;
+      const content = pageIndex === 0 ? page1Content : PAGE2_CONTENT;
       if (currentPage.lines.length === 0) {
         currentPage.heightUsedCm = tableHeaderHeightCm;
       }
@@ -830,18 +1122,26 @@ export class InvoicesService {
     if (pages[totalsPageIndex].lines.length === 0) {
       pages[totalsPageIndex].heightUsedCm = 0;
     }
-    const totalsContent = totalsPageIndex === 0 ? PAGE1_CONTENT : PAGE2_CONTENT;
+    const totalsContent = totalsPageIndex === 0 ? page1Content : PAGE2_CONTENT;
     const remainingHeightCm = totalsContent.height - pages[totalsPageIndex].heightUsedCm;
     if (totalsLayout.heightCm > remainingHeightCm) {
       pages.push({ lines: [], heightUsedCm: 0 });
       totalsPageIndex = pages.length - 1;
-      const nextContent = totalsPageIndex === 0 ? PAGE1_CONTENT : PAGE2_CONTENT;
+      const nextContent = totalsPageIndex === 0 ? page1Content : PAGE2_CONTENT;
       totalsStartYcm = nextContent.y;
     } else {
       totalsStartYcm = totalsContent.y + pages[totalsPageIndex].heightUsedCm;
     }
 
-    return { pages, totalsLayout, totalsPageIndex, totalsStartYcm };
+    return {
+      pages,
+      totalsLayout,
+      totalsPageIndex,
+      totalsStartYcm,
+      subjectLines,
+      commentLines,
+      subjectBlockHeightCm,
+    };
   }
 
   private resolveInvoiceLines(invoice: InvoicePdfSource): InvoicePdfLine[] {
@@ -863,12 +1163,14 @@ export class InvoicesService {
 
     return filteredLines.map((line) => {
       const hidePrice = line.hidePrice ?? false;
-      const total =
+      const baseTotal =
         invoiceKind !== PrismaInvoiceKind.STANDARD && situationLineMap.has(line.id)
           ? situationLineMap.get(line.id) ?? 0
           : hidePrice
             ? 0
             : line.total.toNumber();
+      const total =
+        invoiceKind === PrismaInvoiceKind.CREDIT_NOTE ? -Math.abs(baseTotal) : baseTotal;
       return {
         id: line.id,
         label: line.label,
@@ -876,6 +1178,171 @@ export class InvoicesService {
         total,
       };
     });
+  }
+
+  private resolveBaseLineTotals(
+    lines: Array<{
+      id: string;
+      label: string;
+      total: { toNumber(): number };
+      hidePrice?: boolean | null;
+      position?: number | null;
+    }>,
+    kind: PrismaInvoiceKind,
+    payload: Prisma.JsonValue | null,
+  ): BaseInvoiceLine[] {
+    const orderedLines = this.orderLines(lines);
+    const situationPayload = normalizeSituationPayload(payload);
+    const deltaMap = new Map<string, number>();
+    if (kind !== PrismaInvoiceKind.STANDARD && situationPayload?.lines?.length) {
+      situationPayload.lines.forEach((line) => {
+        if (typeof line.deltaAmount === 'number') {
+          deltaMap.set(line.lineId, line.deltaAmount);
+        }
+      });
+    }
+    return orderedLines.map((line) => {
+      const hidePrice = line.hidePrice ?? false;
+      const baseTotal =
+        kind !== PrismaInvoiceKind.STANDARD && deltaMap.has(line.id)
+          ? deltaMap.get(line.id) ?? 0
+          : hidePrice
+            ? 0
+            : line.total.toNumber();
+      return {
+        id: line.id,
+        label: line.label,
+        totalHT: baseTotal,
+        hidePrice,
+      };
+    });
+  }
+
+  private aggregateCreditPercents(credits: Invoice[]): Map<string, number> {
+    const percentMap = new Map<string, number>();
+    credits.forEach((credit) => {
+      const payload = normalizeSituationPayload(credit.situationPayload);
+      if (!payload?.lines?.length) {
+        return;
+      }
+      payload.lines.forEach((line) => {
+        if (typeof line.deltaPercent !== 'number') {
+          return;
+        }
+        const current = percentMap.get(line.lineId) ?? 0;
+        percentMap.set(line.lineId, current + line.deltaPercent);
+      });
+    });
+    return percentMap;
+  }
+
+  private buildCreditNotePayload(
+    baseLines: BaseInvoiceLine[],
+    selection: Array<{ lineId: string; percent: number }>,
+    alreadyCredited: Map<string, number>,
+    mode: SituationMode,
+    globalPercent?: number,
+  ): { payload: InvoiceSituationPayloadEntity; amountHT: number; amountTTC: number } {
+    const baseMap = new Map(baseLines.map((line) => [line.id, line]));
+    const payloadLines: InvoiceSituationLineEntity[] = [];
+    let totalHT = 0;
+
+    selection.forEach((entry) => {
+      const baseLine = baseMap.get(entry.lineId);
+      if (!baseLine || baseLine.hidePrice) {
+        return;
+      }
+      const effectivePercent = mode === 'GLOBAL' ? globalPercent ?? 0 : entry.percent;
+      if (!effectivePercent || effectivePercent <= 0) {
+        return;
+      }
+      const already = alreadyCredited.get(entry.lineId) ?? 0;
+      const maxAllowed = Math.max(0, 100 - already);
+      if (effectivePercent > maxAllowed + 0.0001) {
+        throw new BadRequestException(
+          `Pourcentage trop eleve pour la ligne ${baseLine.label}.`,
+        );
+      }
+      const deltaAmount = round2((baseLine.totalHT * effectivePercent) / 100);
+      totalHT += deltaAmount;
+      payloadLines.push({
+        lineId: baseLine.id,
+        label: baseLine.label,
+        totalHT: baseLine.totalHT,
+        targetPercent: already + effectivePercent,
+        deltaPercent: effectivePercent,
+        deltaAmount,
+      });
+    });
+
+    const amountHT = -round2(totalHT);
+    const amountTTC = -round2(totalHT * 1.2);
+    return {
+      payload: {
+        mode,
+        percent: mode === 'GLOBAL' ? globalPercent : undefined,
+        lines: payloadLines,
+      },
+      amountHT,
+      amountTTC,
+    };
+  }
+
+  private async buildCreditNoteInfo(
+    invoice: Invoice & { creditedInvoice?: Invoice | null },
+    estimateLines: Array<{ id: string; label: string; total: { toNumber(): number }; hidePrice?: boolean | null }>,
+    currentPayload: InvoiceSituationPayloadEntity | null,
+  ): Promise<InvoiceDetailEntity['credit'] | null> {
+    if ((invoice.kind ?? PrismaInvoiceKind.STANDARD) !== PrismaInvoiceKind.CREDIT_NOTE) {
+      return null;
+    }
+    if (!invoice.creditedInvoiceId || !invoice.creditedInvoice) {
+      return null;
+    }
+    const source = invoice.creditedInvoice;
+    const baseLines = this.resolveBaseLineTotals(
+      estimateLines,
+      source.kind ?? PrismaInvoiceKind.STANDARD,
+      source.situationPayload,
+    );
+    const otherCredits = await this.prisma.invoice.findMany({
+      where: {
+        creditedInvoiceId: source.id,
+        kind: PrismaInvoiceKind.CREDIT_NOTE,
+        NOT: { id: invoice.id },
+      },
+    });
+    const alreadyMap = this.aggregateCreditPercents(otherCredits);
+    const currentMap = new Map<string, number>();
+    currentPayload?.lines?.forEach((line) => {
+      if (typeof line.deltaPercent === 'number') {
+        currentMap.set(line.lineId, line.deltaPercent);
+      }
+    });
+    const mode = currentPayload?.mode ?? 'LINES';
+    const percent = currentPayload?.percent ?? undefined;
+
+    return {
+      sourceReference: source.reference,
+      sourceLegalNumber: source.legalNumber ?? null,
+      mode,
+      percent,
+      lines: baseLines
+        .filter((line) => !line.hidePrice)
+        .map((line) => {
+          const already = alreadyMap.get(line.id) ?? 0;
+          const current = currentMap.get(line.id) ?? 0;
+          const remaining = Math.max(0, 100 - already);
+          return {
+            id: line.id,
+            label: line.label,
+            totalHT: line.totalHT,
+            alreadyCreditedPercent: already,
+            currentPercent: current,
+            remainingPercent: remaining,
+          };
+        }),
+    };
   }
 
   private buildInvoiceArticleBlock(
@@ -909,12 +1376,12 @@ export class InvoicesService {
     const amountInWords = amountInWordsBase
       ? `${amountInWordsBase} toutes taxes comprises`
       : '';
-    const amountLabelLines = wrapText(
-      "La presente facture s'eleve a la somme de :",
-      fontRegular,
-      FONT_SIZE_AMOUNT_LABEL,
-      contentWidthPt,
-    );
+    const invoiceKind = invoice.kind ?? PrismaInvoiceKind.STANDARD;
+    const amountLabel =
+      invoiceKind === PrismaInvoiceKind.CREDIT_NOTE
+        ? "Le present avoir s'eleve a la somme de :"
+        : "La presente facture s'eleve a la somme de :";
+    const amountLabelLines = wrapText(amountLabel, fontRegular, FONT_SIZE_AMOUNT_LABEL, contentWidthPt);
     const amountValueLines = amountInWords
       ? wrapText(amountInWords, fontBold, FONT_SIZE_AMOUNT_VALUE, contentWidthPt)
       : [];
@@ -949,7 +1416,7 @@ export class InvoicesService {
     currency: string,
   ): PdfRecapRow[] {
     const kind = invoice.kind ?? PrismaInvoiceKind.STANDARD;
-    if (kind === PrismaInvoiceKind.STANDARD) {
+    if (kind !== PrismaInvoiceKind.SITUATION && kind !== PrismaInvoiceKind.SOLDE) {
       return [];
     }
 
@@ -1004,8 +1471,38 @@ export class InvoicesService {
       this.drawHeaderCards(page, invoice, fontRegular, fontBold, colors);
     }
 
-    const content = pageIndex === 0 ? PAGE1_CONTENT : PAGE2_CONTENT;
+    const content =
+      pageIndex === 0
+        ? {
+            x: PAGE1_CONTENT.x,
+            y: PAGE1_CONTENT.y + layout.subjectBlockHeightCm,
+            width: PAGE1_CONTENT.width,
+            height: PAGE1_CONTENT.height - layout.subjectBlockHeightCm,
+          }
+        : PAGE2_CONTENT;
     const pageLayout = layout.pages[pageIndex];
+    if (pageIndex === 0) {
+      let cursorYcm = PAGE1_CONTENT.y;
+      for (const line of layout.subjectLines) {
+        drawTextTop(page, line, content.x, cursorYcm, fontBold, FONT_SIZE_SUBJECT, colors.text);
+        cursorYcm += lineHeightCm(FONT_SIZE_SUBJECT);
+      }
+      if (layout.commentLines.length) {
+        cursorYcm += SUBJECT_COMMENT_GAP_CM;
+        for (const line of layout.commentLines) {
+          drawTextTop(
+            page,
+            line,
+            content.x,
+            cursorYcm,
+            fontRegular,
+            FONT_SIZE_SUBJECT_COMMENT,
+            colors.text,
+          );
+          cursorYcm += lineHeightCm(FONT_SIZE_SUBJECT_COMMENT);
+        }
+      }
+    }
     if (pageLayout.lines.length > 0) {
       this.drawArticleTable(page, content, pageLayout, fontBold, colors);
     }
@@ -1023,7 +1520,7 @@ export class InvoicesService {
       );
     }
 
-    this.drawFooterText(page, invoice.reference, pageIndex, totalPages, fontRegular);
+    this.drawFooterText(page, invoice.legalNumber ?? invoice.reference, pageIndex, totalPages, fontRegular);
   }
 
   private drawHeaderCards(
@@ -1068,12 +1565,23 @@ export class InvoicesService {
           ? invoice.situationIndex
             ? `Situation S${invoice.situationIndex}`
             : 'Situation'
-          : 'Facture';
+          : invoiceKind === PrismaInvoiceKind.CREDIT_NOTE
+            ? 'Avoir'
+            : 'Facture';
+    const displayReference = invoice.legalNumber ?? invoice.reference;
+    const objectTitle = invoice.order.estimate.title?.trim() ?? '';
+    const creditedInvoiceRef =
+      invoice.creditedInvoice?.legalNumber ??
+      invoice.creditedInvoice?.reference ??
+      invoice.order.estimate.reference;
     const infoLines = [
-      `Reference: ${invoice.reference}`,
+      `Reference: ${displayReference}`,
       `Date: ${formatDate(issueDate)}`,
       `Echeance: ${formatDate(dueDate)}`,
-      `Devis: ${invoice.order.estimate.reference}`,
+      invoiceKind === PrismaInvoiceKind.CREDIT_NOTE
+        ? `Facture: ${creditedInvoiceRef}`
+        : `Devis: ${invoice.order.estimate.reference}`,
+      objectTitle ? `Objet: ${objectTitle}` : undefined,
     ];
     const infoXcm = INVOICE_BOX.x + CARD_PADDING_CM;
     const infoYcm = INVOICE_BOX.y + CARD_PADDING_CM;
@@ -1081,13 +1589,65 @@ export class InvoicesService {
     cursorYcm = infoYcm;
     drawTextTop(page, title, infoXcm, cursorYcm, fontBold, FONT_SIZE_CARD_TITLE, colors.text);
     cursorYcm += lineHeightCm(FONT_SIZE_CARD_TITLE);
-    for (const line of infoLines) {
+    for (const line of infoLines.filter(Boolean) as string[]) {
       const wrapped = wrapText(line, fontRegular, FONT_SIZE_CARD_BODY, infoWidthPt);
       for (const segment of wrapped) {
         drawTextTop(page, segment, infoXcm, cursorYcm, fontRegular, FONT_SIZE_CARD_BODY, colors.text);
         cursorYcm += lineHeightCm(FONT_SIZE_CARD_BODY);
       }
     }
+  }
+
+  private async assignLegalNumber(
+    tx: Prisma.TransactionClient,
+    invoice: Invoice,
+    issueDate: Date,
+  ): Promise<{ legalNumber: string; legalYear: number; legalIndex: number }> {
+    const year = issueDate.getFullYear();
+    const type =
+      (invoice.kind ?? PrismaInvoiceKind.STANDARD) === PrismaInvoiceKind.CREDIT_NOTE
+        ? DocumentSequenceType.CREDIT_NOTE
+        : DocumentSequenceType.INVOICE;
+    const nextIndex = await this.getNextSequenceIndex(tx, type, year);
+    const legalNumber = buildLegalNumber(type, year, nextIndex);
+    return { legalNumber, legalYear: year, legalIndex: nextIndex };
+  }
+
+  private async getNextSequenceIndex(
+    tx: Prisma.TransactionClient,
+    type: DocumentSequenceType,
+    year: number,
+  ): Promise<number> {
+    await tx.documentSequence.upsert({
+      where: { type_year: { type, year } },
+      create: { type, year, lastNumber: 0 },
+      update: {},
+    });
+    const updated = await tx.documentSequence.update({
+      where: { type_year: { type, year } },
+      data: { lastNumber: { increment: 1 } },
+    });
+    return updated.lastNumber;
+  }
+
+  private drawDraftWatermark(page: PDFPage, fontBold: PDFFont): void {
+    const text = 'BROUILLON';
+    const fontSize = 64;
+    const textWidth = fontBold.widthOfTextAtSize(text, fontSize);
+    const textHeight = fontSize;
+    const pageWidth = page.getWidth();
+    const pageHeight = page.getHeight();
+    const x = (pageWidth - textWidth) / 2;
+    const y = (pageHeight - textHeight) / 2;
+    page.drawText(text, {
+      x,
+      y,
+      size: fontSize,
+      font: fontBold,
+      color: rgb(0.6, 0.6, 0.6),
+      rotate: degrees(45),
+      opacity: 0.15,
+    });
   }
 
   private drawArticleTable(
@@ -1166,7 +1726,7 @@ export class InvoicesService {
     const currency = invoice.order.estimate.currency || 'EUR';
     const totalHT = invoice.amountHT.toNumber();
     const totalTTC = invoice.amountTTC.toNumber();
-    const tvaAmount = Math.max(0, Math.round((totalTTC - totalHT) * 100) / 100);
+    const tvaAmount = Math.round((totalTTC - totalHT) * 100) / 100;
     const totalsLeftXcm = content.x + content.width - INVOICE_BOX.width;
     const totalsRightXcm = content.x + content.width;
     let cursorYcm = totalsStartYcm + TOTALS_TOP_MARGIN_CM;
@@ -1257,6 +1817,9 @@ export class InvoicesService {
       statusLocked: invoice.statusLocked,
       statusLockedAt: invoice.statusLockedAt?.toISOString(),
       statusLockedById: invoice.statusLockedById ?? undefined,
+      legalNumber: invoice.legalNumber ?? undefined,
+      legalYear: invoice.legalYear ?? undefined,
+      legalIndex: invoice.legalIndex ?? undefined,
       amountHT: invoice.amountHT.toNumber(),
       amountTTC: invoice.amountTTC.toNumber(),
       issueDate: invoice.issueDate?.toISOString(),
@@ -1360,6 +1923,24 @@ const wrapText = (
   }
 
   pushCurrent();
+  return lines;
+};
+
+const wrapMultilineText = (
+  text: string,
+  font: PDFFont,
+  fontSize: number,
+  maxWidthPt: number,
+): string[] => {
+  const rawLines = text.replace(/\r\n/g, '\n').split('\n');
+  const lines: string[] = [];
+  for (const raw of rawLines) {
+    if (!raw.trim()) {
+      lines.push('');
+      continue;
+    }
+    lines.push(...wrapText(raw, font, fontSize, maxWidthPt));
+  }
   return lines;
 };
 
@@ -1541,17 +2122,20 @@ const formatAmountInWords = (value: number): string => {
   if (!Number.isFinite(value)) {
     return '';
   }
-  const centsTotal = Math.round(value * 100);
+  const isNegative = value < 0;
+  const centsTotal = Math.round(Math.abs(value) * 100);
   const euros = Math.floor(centsTotal / 100);
   const cents = centsTotal % 100;
   const euroWords = numberToWords(euros);
   const euroLabel = euros > 1 ? 'euros' : 'euro';
   if (cents === 0) {
-    return `${capitalizeFirst(euroWords)} ${euroLabel}`;
+    const base = `${capitalizeFirst(euroWords)} ${euroLabel}`;
+    return isNegative ? `Moins ${base}` : base;
   }
   const centWords = numberToWords(cents);
   const centLabel = cents > 1 ? 'centimes' : 'centime';
-  return `${capitalizeFirst(euroWords)} ${euroLabel} et ${centWords} ${centLabel}`;
+  const base = `${capitalizeFirst(euroWords)} ${euroLabel} et ${centWords} ${centLabel}`;
+  return isNegative ? `Moins ${base}` : base;
 };
 
 const roundCurrency = (value: number): number => Math.round(value * 100) / 100;
@@ -1583,11 +2167,22 @@ const buildInvoiceReference = (
   if (kind === PrismaInvoiceKind.STANDARD) {
     return baseReference;
   }
+  if (kind === PrismaInvoiceKind.CREDIT_NOTE) {
+    const safeIndex = index ?? 1;
+    return `${baseReference}-AVO-${safeIndex}`;
+  }
   if (kind === PrismaInvoiceKind.SOLDE) {
     return `${baseReference}-SOLDE`;
   }
   const safeIndex = index ?? 1;
   return `${baseReference}-S${safeIndex}`;
+};
+
+const padIndex = (value: number): string => value.toString().padStart(4, '0');
+
+const buildLegalNumber = (type: DocumentSequenceType, year: number, index: number): string => {
+  const prefix = type === DocumentSequenceType.CREDIT_NOTE ? 'AVO' : 'FAC';
+  return `${prefix}-${year}-${padIndex(index)}`;
 };
 
 const normalizeSituationPayload = (

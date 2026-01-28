@@ -16,6 +16,8 @@ const parseDate = (value: string) => {
 
 const formatCurrency = (value: number) => `${value.toFixed(2)} EUR`;
 const formatPercent = (value: number) => `${value.toFixed(0)} %`;
+const formatDays = (value: number) =>
+  `${value.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')} j`;
 const formatShortDate = (value: string) => {
   const date = parseDate(value);
   return date ? date.toLocaleDateString('fr-FR') : value;
@@ -25,6 +27,8 @@ const FALLBACK_ACTIVITY = 'Autres';
 const ACTIVITY_PALETTE = ['#0ea5e9', '#22c55e', '#f59e0b', '#ef4444', '#14b8a6', '#64748b'];
 const BASE_YEAR_COLOR = '#0ea5e9';
 const COMPARE_PALETTE = ['#22c55e', '#f59e0b', '#ef4444', '#14b8a6', '#64748b'];
+const HOURS_PER_DAY = 8;
+const MINUTES_PER_DAY = HOURS_PER_DAY * 60;
 
 const PIE_SIZE = 160;
 const PIE_RADIUS = 60;
@@ -49,6 +53,13 @@ const describeArc = (cx: number, cy: number, radius: number, startAngle: number,
   ].join(' ');
 };
 
+const normalizeKey = (value: string) =>
+  value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+
 export function DashboardPage() {
   const navigate = useNavigate();
   const { data: organizations = [] } = useOrganizations();
@@ -56,6 +67,7 @@ export function DashboardPage() {
   const { data: orders = [] } = useQuery({ queryKey: ['orders'], queryFn: () => ApiClient.getOrders() });
   const { data: invoices = [] } = useQuery({ queryKey: ['invoices'], queryFn: () => ApiClient.getInvoices() });
   const { data: catalog = [] } = useQuery({ queryKey: ['catalog'], queryFn: () => ApiClient.getCatalog() });
+  const { data: tasks = [] } = useQuery({ queryKey: ['tasks'], queryFn: () => ApiClient.getTasks() });
   const { data: publicSettings } = useQuery({
     queryKey: ['settings-public'],
     queryFn: () => ApiClient.getCompanySettingsPublic(),
@@ -71,6 +83,7 @@ export function DashboardPage() {
   const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
   const [compareYears, setCompareYears] = useState<number[]>([]);
   const [selectedActivity, setSelectedActivity] = useState<string>('');
+  const currentYear = new Date().getFullYear();
 
   const availableYears = useMemo(() => {
     const base = statsYears.length ? statsYears : [new Date().getFullYear()];
@@ -155,8 +168,8 @@ export function DashboardPage() {
   const netSummary = useMemo(() => {
     const year = new Date().getFullYear();
     const totalHT = invoices.reduce((acc, invoice) => {
-      const createdAt = parseDate(invoice.createdAt);
-      if (!createdAt || createdAt.getFullYear() !== year) {
+      const effectiveDate = parseDate(invoice.issueDate ?? invoice.sentAt ?? invoice.createdAt);
+      if (!effectiveDate || effectiveDate.getFullYear() !== year) {
         return acc;
       }
       return acc + invoice.amountHT;
@@ -170,9 +183,9 @@ export function DashboardPage() {
   }, [invoices, publicSettings]);
 
   const requestedYears = useMemo(() => {
-    const years = [selectedYear, ...compareYears];
+    const years = [selectedYear, ...compareYears, currentYear];
     return Array.from(new Set(years));
-  }, [compareYears, selectedYear]);
+  }, [compareYears, currentYear, selectedYear]);
 
   const { data: annualStats = [] } = useQuery({
     queryKey: ['stats-annual', requestedYears],
@@ -191,6 +204,7 @@ export function DashboardPage() {
   const compareYearsSorted = useMemo(() => [...compareYears].sort((a, b) => b - a), [compareYears]);
   const baseStats = statsByYear.get(selectedYear) ?? buildEmptyStats(selectedYear);
   const compareStats = compareYearsSorted.map((year) => statsByYear.get(year) ?? buildEmptyStats(year));
+  const currentYearStats = statsByYear.get(currentYear) ?? buildEmptyStats(currentYear);
 
   const compareColors = useMemo(() => {
     const colors: Record<number, string> = {};
@@ -280,6 +294,42 @@ export function DashboardPage() {
     };
   }, [invoices]);
 
+  const profitabilityRows = useMemo(() => {
+    const categoryNameById = new Map(catalogCategories.map((category) => [category.id, category.name]));
+    const itemCategoryById = new Map(catalog.map((item) => [item.id, item.categoryId ?? null]));
+    const dayTotals = new Map<string, number>();
+
+    tasks.forEach((task) => {
+      const createdAt = parseDate(task.createdAt);
+      if (!createdAt || createdAt.getFullYear() !== currentYear) {
+        return;
+      }
+      const catalogItemId = task.catalogItem?.id;
+      const categoryId = catalogItemId ? itemCategoryById.get(catalogItemId) ?? null : null;
+      const categoryName = categoryId ? categoryNameById.get(categoryId) : undefined;
+      const key = categoryName ?? FALLBACK_ACTIVITY;
+      const minutes = task.timeSpentMinutes ?? 0;
+      if (!Number.isFinite(minutes) || minutes <= 0) {
+        return;
+      }
+      dayTotals.set(key, (dayTotals.get(key) ?? 0) + minutes);
+    });
+
+    const revenueTotals = currentYearStats.activityTotals ?? {};
+    const labels = new Set<string>([...Object.keys(revenueTotals), ...Array.from(dayTotals.keys())]);
+    const rows = Array.from(labels).map((label) => {
+      const revenue = revenueTotals[label] ?? 0;
+      const minutes = dayTotals.get(label) ?? 0;
+      const days = minutes / MINUTES_PER_DAY;
+      const dailyRate = days > 0 ? revenue / days : 0;
+      return { label, revenue, days, dailyRate };
+    });
+
+    return rows
+      .filter((row) => row.revenue > 0 || row.days > 0)
+      .sort((a, b) => b.dailyRate - a.dailyRate || b.revenue - a.revenue);
+  }, [catalog, catalogCategories, currentYear, currentYearStats.activityTotals, tasks]);
+
   const activityBreakdown = useMemo(() => {
     const estimateMap = new Map(estimates.map((estimate) => [estimate.id, estimate]));
     const catalogMap = new Map(catalog.map((item) => [item.id, item]));
@@ -301,7 +351,11 @@ export function DashboardPage() {
       estimate.lines.forEach((line) => {
         const catalogItem = line.catalogItemId ? catalogMap.get(line.catalogItemId) : undefined;
         const categoryName =
-          catalogItem?.categoryId ? categoryMap.get(catalogItem.categoryId) : undefined;
+          catalogItem?.categoryId
+            ? categoryMap.get(catalogItem.categoryId)
+            : line.superCategoryId
+              ? categoryMap.get(line.superCategoryId)
+              : undefined;
         const key = categoryName ?? FALLBACK_ACTIVITY;
         totals[key] = (totals[key] ?? 0) + line.total;
       });
@@ -338,7 +392,11 @@ export function DashboardPage() {
       estimate.lines.forEach((line) => {
         const catalogItem = line.catalogItemId ? catalogMap.get(line.catalogItemId) : undefined;
         const categoryName =
-          catalogItem?.categoryId ? categoryMap.get(catalogItem.categoryId) : undefined;
+          catalogItem?.categoryId
+            ? categoryMap.get(catalogItem.categoryId)
+            : line.superCategoryId
+              ? categoryMap.get(line.superCategoryId)
+              : undefined;
         const key = categoryName ?? FALLBACK_ACTIVITY;
         details[key].push({
           label: line.label,
@@ -487,6 +545,22 @@ export function DashboardPage() {
         <DashboardCard label="Conversion devis" value={`${summary.conversionRate.toFixed(0)} %`} helper="sur le mois" />
         <DashboardCard label="Devis en attente" value={summary.pendingEstimates} helper="brouillon / envoye" />
       </div>
+
+      <h3 style={{ marginTop: 24 }}>Rentabilite par activite (N)</h3>
+      {profitabilityRows.length === 0 ? (
+        <p style={{ color: '#64748b' }}>Aucune donnee de rentabilite pour l'annee en cours.</p>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
+          {profitabilityRows.map((row) => (
+            <DashboardCard
+              key={row.label}
+              label={row.label}
+              value={`${formatCurrency(row.dailyRate)} / j`}
+              helper={`CA ${formatCurrency(row.revenue)} / ${formatDays(row.days)}`}
+            />
+          ))}
+        </div>
+      )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16, marginTop: 24 }}>
         <article style={panelStyle}>

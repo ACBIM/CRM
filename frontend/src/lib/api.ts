@@ -139,6 +139,7 @@ export const ApiClient = {
     unit: CatalogItem['unit'];
     unitPrice: number;
     hidePrice?: boolean;
+    starRating?: number;
   }): Promise<CatalogItem> {
     const { data } = await api.post<CatalogItem>('/catalog', payload);
     return data;
@@ -152,6 +153,7 @@ export const ApiClient = {
       unit?: CatalogItem['unit'];
       unitPrice?: number;
       hidePrice?: boolean;
+      starRating?: number;
     },
   ): Promise<CatalogItem> {
     const { data } = await api.put<CatalogItem>(`/catalog/${id}`, payload);
@@ -235,6 +237,21 @@ export const ApiClient = {
     situationLinePercents?: Record<string, number>;
   }): Promise<Invoice> {
     const { data } = await api.post<Invoice>('/invoices', payload);
+    return data;
+  },
+  async createCreditNote(invoiceId: string): Promise<Invoice> {
+    const { data } = await api.post<Invoice>(`/invoices/${invoiceId}/credit-note`);
+    return data;
+  },
+  async updateCreditNote(
+    id: string,
+    payload: {
+      mode: 'LINES' | 'GLOBAL';
+      percent?: number;
+      lines: Array<{ lineId: string; percent: number }>;
+    },
+  ): Promise<Invoice> {
+    const { data } = await api.put<Invoice>(`/invoices/${id}/credit`, payload);
     return data;
   },
   async updateInvoice(
@@ -338,8 +355,16 @@ export const ApiClient = {
     from?: string;
     to?: string;
     includeContacts?: boolean;
+    mode?: string;
   }): Promise<Blob> {
     const { data } = await api.get('/settings/exports', { params, responseType: 'blob' });
+    return data as Blob;
+  },
+  async exportAccountingInvoices(): Promise<Blob> {
+    const { data } = await api.get('/settings/exports', {
+      params: { type: 'invoices', format: 'csv', mode: 'accounting' },
+      responseType: 'blob',
+    });
     return data as Blob;
   },
   async previewImport(payload: {

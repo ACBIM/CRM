@@ -67,6 +67,7 @@ model CatalogCategory {
   id        String        @id @default(cuid())
   name      String        @unique
   items     CatalogItem[]
+  estimateLines EstimateLine[] @relation("EstimateLineSuperCategory")
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt
 }
@@ -77,6 +78,7 @@ model CatalogItem {
   description String?
   categoryId  String?
   category    CatalogCategory? @relation(fields: [categoryId], references: [id])
+  starRating  Int             @default(0)
   unit        MeasurementUnit
   unitPrice   Decimal         @db.Decimal(10, 2)
   hidePrice   Boolean         @default(false)
@@ -99,6 +101,7 @@ model Estimate {
   organization   Organization    @relation(fields: [organizationId], references: [id])
   reference      String          @unique
   title          String
+  objectComment  String?
   status         EstimateStatus  @default(DRAFT)
   currency       String          @default("EUR")
   issueDate      DateTime?
@@ -142,6 +145,8 @@ model EstimateLine {
   estimate      Estimate     @relation(fields: [estimateId], references: [id])
   catalogItemId String?
   catalogItem   CatalogItem? @relation(fields: [catalogItemId], references: [id])
+  superCategoryId String?
+  superCategory   CatalogCategory? @relation("EstimateLineSuperCategory", fields: [superCategoryId], references: [id])
   label         String
   description   String?
   quantity      Decimal      @db.Decimal(10, 2)
@@ -208,6 +213,12 @@ model Invoice {
   statusLockedAt DateTime?
   statusLockedById String?
   statusLockedBy User?    @relation("InvoiceStatusLock", fields: [statusLockedById], references: [id])
+  legalNumber String?     @unique
+  legalYear   Int?
+  legalIndex  Int?
+  creditedInvoiceId String?
+  creditedInvoice   Invoice?  @relation("CreditLink", fields: [creditedInvoiceId], references: [id])
+  credits            Invoice[] @relation("CreditLink")
   amountHT  Decimal       @db.Decimal(12, 2)
   amountTTC Decimal       @db.Decimal(12, 2)
   issueDate DateTime?
@@ -232,6 +243,22 @@ enum InvoiceKind {
   STANDARD
   SITUATION
   SOLDE
+  CREDIT_NOTE
+}
+
+enum DocumentSequenceType {
+  INVOICE
+  CREDIT_NOTE
+}
+
+model DocumentSequence {
+  id         String               @id @default(cuid())
+  type       DocumentSequenceType
+  year       Int
+  lastNumber Int                  @default(0)
+  updatedAt  DateTime             @updatedAt
+
+  @@unique([type, year])
 }
 
 model InvoiceTask {

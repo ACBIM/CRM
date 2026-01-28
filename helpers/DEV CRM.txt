@@ -67,3 +67,40 @@ A traiter :
 - tous les prints -ok
 - saisi des charges -ok 
 - Anti datage facture et devis -ok 
+
+
+20260123 Modif vers la V1.1
+- Dupliquer les devis
+- Changer le staut des devis automatiquement lorsqu'ils sont transformés en commande, alors le devis passe auto en valeur statut = Accepté
+- Possibilité de laisser les sections des pages plié ou déplié selon la dernière utilisation (sur le poste actuel)
+- Le dropdonw d'articles catalogue à mettre dans les devis va vite devenir fastidieu, car la liste va devenir vite très longue avec des ressemblances :
+    - Du coup à mettre en place : 
+    1. dans les articles du catalogue il faudrait qu'on puisse lettre comme des étoiles pour dire ça c'est les plus utilisé, un max d'étoiles = super utilisés, pas beacoup d'étoiles = pas beacoup utilisé, donc un fin de liste...
+    2. Rajouter dans la création / rédaction de devis un filtre avec un dropdown sur super catégorie (ça écume déjà pas mal de trucs)
+    3. Barre de recherche “typeahead” (auto-complétion) en plus du dropdown en plus de la liste des articles liés à la super cat active
+
+    Tu tapes “scan”, “LOD”, “ortho”, “cub”, “drone”…
+    La liste se filtre instantanément.
+    Et surtout : recherche dans :
+    nom d’article
+    description
+
+
+- Mettre des sections pliables dans le catalogue.
+- Objet du devis + client, visible comme sur la page "estimates" doit suivre dans les commandes, les factures et les tasks, pour une meilleure visu coté UI.
+- Dans la déclaration de devis, j'ai objet, il me faudrait une ligne commentaire, juste dessous pour compléter certains nom de devis, (ce commentaire serait si renseigné affiché juste sous objet dans les sorties pdf devis et fact), actuellement il y a notes qui termine en pied de devis on garde, juste mettre dans l'esapce de saisi mettre dans le descriptif une info utilisateur lui disant que ce sera visible dans le devis.
+- Pour les sorties pdf, devis et factures il faut que l'objet soit affiché clairement en gras juste avant la listes des articles.
+- Pour la gestion des tâches il faut passer sur la saisi des temps en unité jours (possibilité de mettre des chiffres à virgules 0,5 ou 0,25 ou entieir 1), on ne sera plus sur des saisis heures.
+- Il faut que les tasks soit pérène, on ne les faits plus disparaitres quand on facture.
+- J'aimerais que sur le dashboard principal on puisse avoir des valeurs de rentabilité (par exemple, chiffre drone / nombre jour drone) qui donnerai donc une stat de taux journalier.
+- Peux tu mettre le timing de déconnexion auto plus long, part sur 1h.
+- Nom des devis mettre pour l'export pdf sous cette forme : "ACBIM_devis-DEV-2026-incrément"
+
+
+
+
+- Il faut déclarer la possibilité de faire des avoirs.
+- Il faut que les factures se suivent avec un incrément "sans trou", très important car nos autorisé fiscalement et comptablement en France !
+
+- pour les avoirs et facture, GPT 5.2 me propose cette approche  : instruction_codex_numerotation_factures_avoirs.md, vérifie, valide sa proposition, met en action, si ok
+- IDem pour les factures pour l'export pdf sous cette forme : "ACBIM_Facture-FAC-2026-incrément"

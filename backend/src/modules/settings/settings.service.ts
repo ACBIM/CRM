@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { InvoiceStatus, Organization, Prisma } from '@prisma/client';
+import { InvoiceKind, InvoiceStatus, Organization, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { StatsService } from '../stats/stats.service';
@@ -301,10 +301,12 @@ export class SettingsService {
     from?: string;
     to?: string;
     includeContacts?: string;
+    mode?: string;
   }): Promise<{ filename: string; contentType: string; body: string }> {
     const type = params.type as ExportType;
     const format = (params.format ?? 'csv').toLowerCase() as ExportFormat;
     const includeContacts = params.includeContacts === 'true' || params.includeContacts === '1';
+    const mode = (params.mode ?? '').toLowerCase();
     if (!['csv', 'json'].includes(format)) {
       throw new BadRequestException('Format invalide.');
     }
@@ -463,6 +465,10 @@ export class SettingsService {
       ]);
     }
 
+    if (mode === 'accounting' && format === 'csv') {
+      return this.exportInvoicesAccounting();
+    }
+
     const invoices = await this.prisma.invoice.findMany({
       where: createdAtFilter ? { createdAt: createdAtFilter } : undefined,
       include: { order: { include: { estimate: { include: { organization: true } } } } },
@@ -484,6 +490,65 @@ export class SettingsService {
       'amountTTC',
       'createdAt',
     ]);
+  }
+
+  private async exportInvoicesAccounting(): Promise<{ filename: string; contentType: string; body: string }> {
+    const invoices = await this.prisma.invoice.findMany({
+      where: {
+        archivedAt: null,
+        status: { in: [InvoiceStatus.SENT, InvoiceStatus.PAID, InvoiceStatus.REMIND] },
+      },
+      include: { order: { include: { estimate: { include: { organization: true } } } } },
+      orderBy: [{ legalYear: 'desc' }, { legalIndex: 'desc' }, { createdAt: 'desc' }],
+    });
+
+    const headers = [
+      'Num legal',
+      'Ref interne',
+      'Mission',
+      'Organisation',
+      'Objet',
+      'Date sent',
+      'Statut',
+      'Type',
+      'HT',
+      'TVA',
+      'TTC',
+    ];
+
+    const rows = invoices.map((invoice) => {
+      const estimate = invoice.order?.estimate;
+      const organizationName = estimate?.organization?.name ?? '';
+      const missionReference = estimate?.reference ?? '';
+      const missionTitle = estimate?.title ?? '';
+      const dateSent = this.formatDateFr(invoice.sentAt ?? invoice.issueDate ?? invoice.createdAt);
+      const amountHT = this.formatCsvAmount(this.signAmount(invoice.amountHT.toNumber(), invoice.kind));
+      const amountTTC = this.formatCsvAmount(this.signAmount(invoice.amountTTC.toNumber(), invoice.kind));
+      const amountVat = this.formatCsvAmount(
+        this.signAmount(invoice.amountTTC.toNumber() - invoice.amountHT.toNumber(), invoice.kind),
+      );
+
+      return {
+        'Num legal': invoice.legalNumber ?? '',
+        'Ref interne': invoice.reference,
+        Mission: missionReference,
+        Organisation: organizationName,
+        Objet: missionTitle,
+        'Date sent': dateSent,
+        Statut: this.formatInvoiceStatus(invoice.status),
+        Type: this.formatInvoiceKind(invoice.kind),
+        HT: amountHT,
+        TVA: amountVat,
+        TTC: amountTTC,
+      };
+    });
+
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    return {
+      filename: `export-factures-compta-${dateStamp}.csv`,
+      contentType: 'text/csv',
+      body: this.toCsv(rows, headers),
+    };
   }
 
   private async buildImportPlan(type: ImportType, rows: Record<string, unknown>[]): Promise<ImportPlan> {
@@ -881,6 +946,60 @@ export class SettingsService {
       headers.map((header) => escapeValue(row[header])).join(';'),
     );
     return [headerRow, ...bodyRows].join('\n');
+  }
+
+  private formatDateFr(value?: Date | string | null): string {
+    if (!value) {
+      return '';
+    }
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      return '';
+    }
+    const day = String(date.getDate()).padStart(2, '0');
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const year = date.getFullYear();
+    return `${day}/${month}/${year}`;
+  }
+
+  private formatCsvAmount(value: number): string {
+    if (!Number.isFinite(value)) {
+      return '0,00';
+    }
+    return value.toFixed(2).replace('.', ',');
+  }
+
+  private formatInvoiceStatus(status: InvoiceStatus): string {
+    switch (status) {
+      case InvoiceStatus.SENT:
+        return 'Envoyee';
+      case InvoiceStatus.PAID:
+        return 'Payee';
+      case InvoiceStatus.REMIND:
+        return 'Relance';
+      default:
+        return status;
+    }
+  }
+
+  private formatInvoiceKind(kind?: InvoiceKind | null): string {
+    switch (kind ?? InvoiceKind.STANDARD) {
+      case InvoiceKind.SITUATION:
+        return 'Situation';
+      case InvoiceKind.SOLDE:
+        return 'Solde';
+      case InvoiceKind.CREDIT_NOTE:
+        return 'Avoir';
+      default:
+        return 'Facture';
+    }
+  }
+
+  private signAmount(value: number, kind?: InvoiceKind | null): number {
+    if ((kind ?? InvoiceKind.STANDARD) !== InvoiceKind.CREDIT_NOTE) {
+      return value;
+    }
+    return -Math.abs(value);
   }
 
   private getYearRange(year: number): { start: Date; end: Date } {

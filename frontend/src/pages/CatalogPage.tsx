@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { ApiClient } from '@/lib/api';
@@ -18,6 +18,7 @@ type CatalogFormState = {
   unit: CatalogItem['unit'];
   unitPrice: string;
   hidePrice: boolean;
+  starRating: string;
 };
 
 const emptyForm: CatalogFormState = {
@@ -27,6 +28,7 @@ const emptyForm: CatalogFormState = {
   unit: 'FORFAIT',
   unitPrice: '',
   hidePrice: false,
+  starRating: '0',
 };
 
 const getErrorMessage = (error: unknown, fallback: string) => {
@@ -44,6 +46,21 @@ const getErrorMessage = (error: unknown, fallback: string) => {
   return fallback;
 };
 
+const clampStarRating = (value: string) => {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    return 0;
+  }
+  return Math.min(Math.max(Math.round(parsed), 0), 5);
+};
+
+const formatStars = (value?: number) => {
+  const count = value ?? 0;
+  return count > 0 ? '*'.repeat(count) : '-';
+};
+
+const CATALOG_SECTION_STORAGE_KEY = 'catalog-sections-collapsed';
+
 export function CatalogPage() {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<CatalogFormState>(emptyForm);
@@ -55,6 +72,17 @@ export function CatalogPage() {
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [editCategoryName, setEditCategoryName] = useState('');
   const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => {
+    if (typeof window === 'undefined') {
+      return {};
+    }
+    try {
+      const raw = window.localStorage.getItem(CATALOG_SECTION_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
   const { data: catalog = [], isLoading: isCatalogLoading } = useQuery({
     queryKey: ['catalog'],
     queryFn: () => ApiClient.getCatalog(),
@@ -83,6 +111,21 @@ export function CatalogPage() {
     return { grouped, uncategorized };
   }, [catalog, categories]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CATALOG_SECTION_STORAGE_KEY, JSON.stringify(collapsedSections));
+    } catch {
+      // no-op
+    }
+  }, [collapsedSections]);
+
+  const toggleSection = (sectionId: string) => {
+    setCollapsedSections((current) => ({
+      ...current,
+      [sectionId]: !current[sectionId],
+    }));
+  };
+
   const createItem = useMutation({
     mutationFn: (payload: {
       label: string;
@@ -91,6 +134,7 @@ export function CatalogPage() {
       unit: CatalogItem['unit'];
       unitPrice: number;
       hidePrice?: boolean;
+      starRating?: number;
     }) => ApiClient.createCatalogItem(payload),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['catalog'] }),
   });
@@ -181,6 +225,7 @@ export function CatalogPage() {
       unit: form.unit,
       unitPrice,
       hidePrice: hidePrice || undefined,
+      starRating: clampStarRating(form.starRating),
     };
     try {
       await createItem.mutateAsync(payload);
@@ -199,6 +244,7 @@ export function CatalogPage() {
       unit: item.unit,
       unitPrice: item.unitPrice.toString(),
       hidePrice: Boolean(item.hidePrice),
+      starRating: (item.starRating ?? 0).toString(),
     });
   };
 
@@ -228,6 +274,7 @@ export function CatalogPage() {
           unit: editForm.unit,
           unitPrice,
           hidePrice,
+          starRating: clampStarRating(editForm.starRating),
         },
       });
       setEditingId(null);
@@ -388,6 +435,19 @@ export function CatalogPage() {
                 </select>
               </label>
               <label>
+                Etoiles
+                <select
+                  value={form.starRating}
+                  onChange={(event) => setForm((prev) => ({ ...prev, starRating: event.target.value }))}
+                >
+                  {[0, 1, 2, 3, 4, 5].map((value) => (
+                    <option key={value} value={value.toString()}>
+                      {value}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
                 Tarif HT
                 <input
                   type="number"
@@ -426,13 +486,19 @@ export function CatalogPage() {
         <div style={{ display: 'grid', gap: 16 }}>
           {categories.map((category) => {
             const items = itemsByCategory.grouped.get(category.id) ?? [];
+            const isCollapsed = collapsedSections[category.id] ?? false;
             return (
               <div key={category.id} style={sectionCardStyle}>
                 <div style={sectionHeaderStyle}>
                   <strong>{category.name}</strong>
-                  <span style={{ color: '#64748b' }}>{items.length}</span>
+                  <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                    <span style={{ color: '#64748b' }}>{items.length}</span>
+                    <button type="button" onClick={() => toggleSection(category.id)}>
+                      {isCollapsed ? 'Deplier' : 'Replier'}
+                    </button>
+                  </div>
                 </div>
-                {items.length === 0 ? (
+                {isCollapsed ? null : items.length === 0 ? (
                   <p style={{ margin: 0 }}>Aucun article.</p>
                 ) : (
                   <table style={tableStyle}>
@@ -442,6 +508,7 @@ export function CatalogPage() {
                         <th style={cell}>Super categorie</th>
                         <th style={cell}>Description</th>
                         <th style={cell}>Unite</th>
+                        <th style={cell}>Etoiles</th>
                         <th style={cell}>Tarif HT</th>
                         <th style={cell}>Actions</th>
                       </tr>
@@ -515,6 +582,24 @@ export function CatalogPage() {
                                 </select>
                               ) : (
                                 UNIT_OPTIONS.find((unit) => unit.value === item.unit)?.label ?? item.unit
+                              )}
+                            </td>
+                            <td style={cell}>
+                              {isEditing ? (
+                                <select
+                                  value={editForm.starRating}
+                                  onChange={(event) =>
+                                    setEditForm((prev) => ({ ...prev, starRating: event.target.value }))
+                                  }
+                                >
+                                  {[0, 1, 2, 3, 4, 5].map((value) => (
+                                    <option key={value} value={value.toString()}>
+                                      {value}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                formatStars(item.starRating)
                               )}
                             </td>
                             <td style={cell}>
@@ -596,155 +681,186 @@ export function CatalogPage() {
             <div style={sectionCardStyle}>
               <div style={sectionHeaderStyle}>
                 <strong>Sans categorie</strong>
-                <span style={{ color: '#64748b' }}>{itemsByCategory.uncategorized.length}</span>
+                <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                  <span style={{ color: '#64748b' }}>{itemsByCategory.uncategorized.length}</span>
+                  <button type="button" onClick={() => toggleSection('uncategorized')}>
+                    {collapsedSections.uncategorized ? 'Deplier' : 'Replier'}
+                  </button>
+                </div>
               </div>
-              <table style={tableStyle}>
-                <thead>
-                  <tr>
-                    <th style={cell}>Article</th>
-                    <th style={cell}>Super categorie</th>
-                    <th style={cell}>Description</th>
-                    <th style={cell}>Unite</th>
-                    <th style={cell}>Tarif HT</th>
-                    <th style={cell}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {itemsByCategory.uncategorized.map((item) => {
-                    const isEditing = editingId === item.id;
-                    return (
-                      <tr key={item.id}>
-                        <td style={cell}>
-                          {isEditing ? (
-                            <input
-                              value={editForm.label}
-                              onChange={(event) => setEditForm((prev) => ({ ...prev, label: event.target.value }))}
-                            />
-                          ) : (
-                            item.label
-                          )}
-                        </td>
-                        <td style={cell}>
-                          {isEditing ? (
-                            <select
-                              value={editForm.categoryId}
-                              onChange={(event) =>
-                                setEditForm((prev) => ({ ...prev, categoryId: event.target.value }))
-                              }
-                            >
-                              <option value="">Selectionner</option>
-                              {categories.map((entry) => (
-                                <option key={entry.id} value={entry.id}>
-                                  {entry.name}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            'Sans categorie'
-                          )}
-                        </td>
-                        <td style={cell}>
-                          {isEditing ? (
-                            <textarea
-                              value={editForm.description}
-                              onChange={(event) =>
-                                setEditForm((prev) => ({ ...prev, description: event.target.value }))
-                              }
-                              rows={3}
-                            />
-                          ) : (
-                            <span style={{ whiteSpace: 'pre-line' }}>{item.description ?? '-'}</span>
-                          )}
-                        </td>
-                        <td style={cell}>
-                          {isEditing ? (
-                            <select
-                              value={editForm.unit}
-                              onChange={(event) =>
-                                setEditForm((prev) => ({ ...prev, unit: event.target.value as CatalogItem['unit'] }))
-                              }
-                            >
-                              {UNIT_OPTIONS.map((unit) => (
-                                <option key={unit.value} value={unit.value}>
-                                  {unit.label}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            UNIT_OPTIONS.find((unit) => unit.value === item.unit)?.label ?? item.unit
-                          )}
-                        </td>
-                        <td style={cell}>
-                          {isEditing ? (
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              value={editForm.unitPrice}
-                              onChange={(event) =>
-                                setEditForm((prev) => ({ ...prev, unitPrice: event.target.value }))
-                              }
-                              disabled={editForm.hidePrice}
-                            />
-                          ) : (
-                            item.hidePrice ? 'Sans prix' : `${item.unitPrice.toFixed(2)} EUR`
-                          )}
-                          {isEditing ? (
-                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+              {collapsedSections.uncategorized ? null : (
+                <table style={tableStyle}>
+                  <thead>
+                    <tr>
+                      <th style={cell}>Article</th>
+                      <th style={cell}>Super categorie</th>
+                      <th style={cell}>Description</th>
+                      <th style={cell}>Unite</th>
+                      <th style={cell}>Etoiles</th>
+                      <th style={cell}>Tarif HT</th>
+                      <th style={cell}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {itemsByCategory.uncategorized.map((item) => {
+                      const isEditing = editingId === item.id;
+                      return (
+                        <tr key={item.id}>
+                          <td style={cell}>
+                            {isEditing ? (
                               <input
-                                type="checkbox"
-                                checked={editForm.hidePrice}
+                                value={editForm.label}
+                                onChange={(event) =>
+                                  setEditForm((prev) => ({ ...prev, label: event.target.value }))
+                                }
+                              />
+                            ) : (
+                              item.label
+                            )}
+                          </td>
+                          <td style={cell}>
+                            {isEditing ? (
+                              <select
+                                value={editForm.categoryId}
+                                onChange={(event) =>
+                                  setEditForm((prev) => ({ ...prev, categoryId: event.target.value }))
+                                }
+                              >
+                                <option value="">Selectionner</option>
+                                {categories.map((entry) => (
+                                  <option key={entry.id} value={entry.id}>
+                                    {entry.name}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              'Sans categorie'
+                            )}
+                          </td>
+                          <td style={cell}>
+                            {isEditing ? (
+                              <textarea
+                                value={editForm.description}
+                                onChange={(event) =>
+                                  setEditForm((prev) => ({ ...prev, description: event.target.value }))
+                                }
+                                rows={3}
+                              />
+                            ) : (
+                              <span style={{ whiteSpace: 'pre-line' }}>{item.description ?? '-'}</span>
+                            )}
+                          </td>
+                          <td style={cell}>
+                            {isEditing ? (
+                              <select
+                                value={editForm.unit}
                                 onChange={(event) =>
                                   setEditForm((prev) => ({
                                     ...prev,
-                                    hidePrice: event.target.checked,
-                                    unitPrice: event.target.checked ? '' : prev.unitPrice,
+                                    unit: event.target.value as CatalogItem['unit'],
                                   }))
                                 }
+                              >
+                                {UNIT_OPTIONS.map((unit) => (
+                                  <option key={unit.value} value={unit.value}>
+                                    {unit.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              UNIT_OPTIONS.find((unit) => unit.value === item.unit)?.label ?? item.unit
+                            )}
+                          </td>
+                          <td style={cell}>
+                            {isEditing ? (
+                              <select
+                                value={editForm.starRating}
+                                onChange={(event) =>
+                                  setEditForm((prev) => ({ ...prev, starRating: event.target.value }))
+                                }
+                              >
+                                {[0, 1, 2, 3, 4, 5].map((value) => (
+                                  <option key={value} value={value.toString()}>
+                                    {value}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              formatStars(item.starRating)
+                            )}
+                          </td>
+                          <td style={cell}>
+                            {isEditing ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={editForm.unitPrice}
+                                onChange={(event) =>
+                                  setEditForm((prev) => ({ ...prev, unitPrice: event.target.value }))
+                                }
+                                disabled={editForm.hidePrice}
                               />
-                              Sans prix
-                            </label>
-                          ) : null}
-                        </td>
-                        <td style={cell}>
-                          {isEditing ? (
-                            <>
-                              <button type="button" onClick={handleUpdate} disabled={updateItem.isPending}>
-                                Enregistrer
-                              </button>
-                              <button type="button" onClick={() => setEditingId(null)}>
-                                Annuler
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button type="button" onClick={() => handleEdit(item)}>
-                                Modifier
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDuplicate(item)}
-                                disabled={duplicateItem.isPending && duplicatingId === item.id}
-                              >
-                                {duplicateItem.isPending && duplicatingId === item.id
-                                  ? 'Duplication...'
-                                  : 'Dupliquer'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(item.id)}
-                                disabled={deleteItem.isPending}
-                              >
-                                Supprimer
-                              </button>
-                            </>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                            ) : (
+                              item.hidePrice ? 'Sans prix' : `${item.unitPrice.toFixed(2)} EUR`
+                            )}
+                            {isEditing ? (
+                              <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={editForm.hidePrice}
+                                  onChange={(event) =>
+                                    setEditForm((prev) => ({
+                                      ...prev,
+                                      hidePrice: event.target.checked,
+                                      unitPrice: event.target.checked ? '' : prev.unitPrice,
+                                    }))
+                                  }
+                                />
+                                Sans prix
+                              </label>
+                            ) : null}
+                          </td>
+                          <td style={cell}>
+                            {isEditing ? (
+                              <>
+                                <button type="button" onClick={handleUpdate} disabled={updateItem.isPending}>
+                                  Enregistrer
+                                </button>
+                                <button type="button" onClick={() => setEditingId(null)}>
+                                  Annuler
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button type="button" onClick={() => handleEdit(item)}>
+                                  Modifier
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDuplicate(item)}
+                                  disabled={duplicateItem.isPending && duplicatingId === item.id}
+                                >
+                                  {duplicateItem.isPending && duplicatingId === item.id
+                                    ? 'Duplication...'
+                                    : 'Dupliquer'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(item.id)}
+                                  disabled={deleteItem.isPending}
+                                >
+                                  Supprimer
+                                </button>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
             </div>
           ) : null}
         </div>

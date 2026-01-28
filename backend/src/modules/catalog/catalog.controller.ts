@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 
 import { CatalogCategoryEntity, CatalogService, CatalogItemEntity } from './catalog.service';
@@ -14,8 +14,11 @@ export class CatalogController {
   constructor(private readonly service: CatalogService) {}
 
   @Get()
-  async list(): Promise<CatalogItemEntity[]> {
-    return this.service.list();
+  async list(
+    @Query('categoryId') categoryId?: string,
+    @Query('q') query?: string,
+  ): Promise<CatalogItemEntity[]> {
+    return this.service.list({ categoryId, query });
   }
 
   @Get('categories')

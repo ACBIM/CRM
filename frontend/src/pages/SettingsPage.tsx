@@ -89,6 +89,7 @@ export function SettingsPage() {
   const [exportTo, setExportTo] = useState('');
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportIncludeContacts, setExportIncludeContacts] = useState(false);
+  const [accountingExportError, setAccountingExportError] = useState<string | null>(null);
   const [importType, setImportType] = useState(importTypes[0].value);
   const [importFormat, setImportFormat] = useState<'auto' | 'csv' | 'json'>('auto');
   const [importFile, setImportFile] = useState<File | null>(null);
@@ -335,6 +336,25 @@ export function SettingsPage() {
       window.URL.revokeObjectURL(url);
     } catch (error) {
       setExportError('Export impossible.');
+    }
+  };
+
+  const handleAccountingExport = async () => {
+    setAccountingExportError(null);
+    try {
+      const blob = await ApiClient.exportAccountingInvoices();
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const filename = `export-factures-compta-${dateStamp}.csv`;
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      setAccountingExportError('Export comptable impossible.');
     }
   };
 
@@ -775,6 +795,21 @@ export function SettingsPage() {
               Lancer export
             </button>
             {exportError ? <span style={{ color: '#b91c1c' }}>{exportError}</span> : null}
+          </div>
+          <div style={dividerStyle} />
+          <div style={{ display: 'grid', gap: 8 }}>
+            <strong>Export comptable factures</strong>
+            <p style={hintStyle}>
+              Exporte les factures emises (Envoyee, Payee, Relance) avec les montants et numeros legaux.
+            </p>
+            <div style={buttonRowStyle}>
+              <button type="button" onClick={handleAccountingExport}>
+                Exporter factures (CSV compta)
+              </button>
+              {accountingExportError ? (
+                <span style={{ color: '#b91c1c' }}>{accountingExportError}</span>
+              ) : null}
+            </div>
           </div>
         </div>
 

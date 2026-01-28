@@ -56,6 +56,24 @@ const downloadBlob = (blob: Blob, filename: string) => {
   window.URL.revokeObjectURL(url);
 };
 
+const readSectionState = (key: string, fallback: boolean) => {
+  if (typeof window === 'undefined') {
+    return fallback;
+  }
+  const stored = window.localStorage.getItem(key);
+  if (stored === null) {
+    return fallback;
+  }
+  return stored === 'true';
+};
+
+const writeSectionState = (key: string, value: boolean) => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.localStorage.setItem(key, value ? 'true' : 'false');
+};
+
 const ESTIMATE_STATUS_OPTIONS = [
   { value: 'DRAFT', label: 'Brouillon' },
   { value: 'SENT', label: 'Envoye' },
@@ -146,11 +164,13 @@ export function EstimatesPage() {
   const [filterStartDate, setFilterStartDate] = useState('');
   const [filterEndDate, setFilterEndDate] = useState('');
   const [sortBy, setSortBy] = useState('date_desc');
-  const [showActive, setShowActive] = useState(false);
-  const [showFollowUp, setShowFollowUp] = useState(false);
-  const [showConverted, setShowConverted] = useState(false);
-  const [showClosed, setShowClosed] = useState(false);
-  const [showArchivedSection, setShowArchivedSection] = useState(false);
+  const [showActive, setShowActive] = useState(() => readSectionState('estimates.showActive', false));
+  const [showFollowUp, setShowFollowUp] = useState(() => readSectionState('estimates.showFollowUp', false));
+  const [showConverted, setShowConverted] = useState(() => readSectionState('estimates.showConverted', false));
+  const [showClosed, setShowClosed] = useState(() => readSectionState('estimates.showClosed', false));
+  const [showArchivedSection, setShowArchivedSection] = useState(() =>
+    readSectionState('estimates.showArchived', false),
+  );
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
 
   const createOrder = useMutation({
@@ -233,7 +253,7 @@ export function EstimatesPage() {
     setDownloadingEstimateId(estimate.id);
     try {
       const blob = await ApiClient.getEstimatePdf(estimate.id);
-      downloadBlob(blob, `devis-${estimate.reference}.pdf`);
+      downloadBlob(blob, `ACBIM_devis-${estimate.reference}.pdf`);
     } catch (error) {
       setPdfErrorMessage(getErrorMessage(error, 'Export PDF impossible.'));
     } finally {
@@ -437,18 +457,23 @@ export function EstimatesPage() {
     }
     if (activeEstimates.some((estimate) => estimate.id === focusId)) {
       setShowActive(true);
+      writeSectionState('estimates.showActive', true);
     }
     if (followUpEstimates.some((estimate) => estimate.id === focusId)) {
       setShowFollowUp(true);
+      writeSectionState('estimates.showFollowUp', true);
     }
     if (convertedEstimates.some((estimate) => estimate.id === focusId)) {
       setShowConverted(true);
+      writeSectionState('estimates.showConverted', true);
     }
     if (closedEstimates.some((estimate) => estimate.id === focusId)) {
       setShowClosed(true);
+      writeSectionState('estimates.showClosed', true);
     }
     if (archivedEstimates.some((estimate) => estimate.id === focusId)) {
       setShowArchivedSection(true);
+      writeSectionState('estimates.showArchived', true);
     }
   }, [focusId, activeEstimates, followUpEstimates, convertedEstimates, closedEstimates, archivedEstimates]);
 
@@ -595,7 +620,13 @@ export function EstimatesPage() {
                 title="Devis actifs"
                 count={activeEstimates.length}
                 isOpen={showActive}
-                onToggle={() => setShowActive((prev) => !prev)}
+                onToggle={() =>
+                  setShowActive((prev) => {
+                    const next = !prev;
+                    writeSectionState('estimates.showActive', next);
+                    return next;
+                  })
+                }
               >
                 {activeEstimates.length === 0 ? (
                   <p>Aucun devis actif.</p>
@@ -637,7 +668,13 @@ export function EstimatesPage() {
                 title="Devis a relancer"
                 count={followUpEstimates.length}
                 isOpen={showFollowUp}
-                onToggle={() => setShowFollowUp((prev) => !prev)}
+                onToggle={() =>
+                  setShowFollowUp((prev) => {
+                    const next = !prev;
+                    writeSectionState('estimates.showFollowUp', next);
+                    return next;
+                  })
+                }
                 tone="muted"
               >
                 {followUpEstimates.length === 0 ? (
@@ -680,7 +717,13 @@ export function EstimatesPage() {
                 title="Devis convertis en commande"
                 count={convertedEstimates.length}
                 isOpen={showConverted}
-                onToggle={() => setShowConverted((prev) => !prev)}
+                onToggle={() =>
+                  setShowConverted((prev) => {
+                    const next = !prev;
+                    writeSectionState('estimates.showConverted', next);
+                    return next;
+                  })
+                }
                 tone="muted"
               >
                 {convertedEstimates.length === 0 ? (
@@ -723,7 +766,13 @@ export function EstimatesPage() {
                 title="Devis refuses"
                 count={closedEstimates.length}
                 isOpen={showClosed}
-                onToggle={() => setShowClosed((prev) => !prev)}
+                onToggle={() =>
+                  setShowClosed((prev) => {
+                    const next = !prev;
+                    writeSectionState('estimates.showClosed', next);
+                    return next;
+                  })
+                }
                 tone="muted"
               >
                 {closedEstimates.length === 0 ? (
@@ -766,7 +815,13 @@ export function EstimatesPage() {
                   title="Archives"
                   count={archivedEstimates.length}
                   isOpen={showArchivedSection}
-                  onToggle={() => setShowArchivedSection((prev) => !prev)}
+                  onToggle={() =>
+                    setShowArchivedSection((prev) => {
+                      const next = !prev;
+                      writeSectionState('estimates.showArchived', next);
+                      return next;
+                    })
+                  }
                   tone="muted"
                 >
                   {archivedEstimates.length === 0 ? (
@@ -1193,6 +1248,13 @@ function EstimateCard({
                 disabled={hasOrder}
               >
                 {hasOrder ? 'Modifier (verrouille)' : 'Modifier'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDuplicateEstimate(estimate.id)}
+                disabled={isDuplicating}
+              >
+                {isDuplicating ? 'Duplication...' : 'Dupliquer devis'}
               </button>
               <button
                 type="button"

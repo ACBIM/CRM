@@ -14,6 +14,7 @@ export interface CatalogItemEntity {
   unit: MeasurementUnit;
   unitPrice: number;
   hidePrice: boolean;
+  starRating: number;
 }
 
 export interface CatalogCategoryEntity {
@@ -61,9 +62,22 @@ export class CatalogService {
     return this.toCategoryEntity(category);
   }
 
-  async list(): Promise<CatalogItemEntity[]> {
+  async list(filters?: { categoryId?: string; query?: string }): Promise<CatalogItemEntity[]> {
+    const trimmedQuery = filters?.query?.trim();
+    const query = trimmedQuery ? trimmedQuery : undefined;
     const items = await this.prisma.catalogItem.findMany({
-      orderBy: { createdAt: 'desc' },
+      where: {
+        ...(filters?.categoryId ? { categoryId: filters.categoryId } : {}),
+        ...(query
+          ? {
+              OR: [
+                { label: { contains: query, mode: 'insensitive' } },
+                { description: { contains: query, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ starRating: 'desc' }, { createdAt: 'desc' }],
     });
     return items.map((item) => this.toEntity(item));
   }
@@ -98,6 +112,10 @@ export class CatalogService {
         unit: payload.unit as PrismaMeasurementUnit,
         unitPrice: hidePrice ? 0 : (unitPrice ?? 0),
         hidePrice,
+        starRating:
+          typeof payload.starRating === 'number' && Number.isFinite(payload.starRating)
+            ? Math.min(Math.max(Math.round(payload.starRating), 0), 5)
+            : 0,
       },
     });
     return this.toEntity(item);
@@ -112,6 +130,10 @@ export class CatalogService {
       payload.unitPrice !== undefined && payload.unitPrice !== null
         ? payload.unitPrice
         : existing.unitPrice;
+    const nextStarRating =
+      payload.starRating !== undefined && payload.starRating !== null
+        ? Math.min(Math.max(Math.round(payload.starRating), 0), 5)
+        : existing.starRating;
     if (payload.label) {
       await this.ensureUniqueLabel(nextLabel, id);
     }
@@ -131,6 +153,7 @@ export class CatalogService {
         unit: payload.unit ? (payload.unit as PrismaMeasurementUnit) : undefined,
         unitPrice: nextHidePrice ? 0 : nextUnitPrice,
         hidePrice: nextHidePrice,
+        starRating: nextStarRating,
       },
     });
     return this.toEntity(item);
@@ -148,6 +171,7 @@ export class CatalogService {
         unit: existing.unit as PrismaMeasurementUnit,
         unitPrice: existing.unitPrice,
         hidePrice: existing.hidePrice,
+        starRating: existing.starRating ?? 0,
       },
     });
     return this.toEntity(item);
@@ -175,6 +199,7 @@ export class CatalogService {
       unit: item.unit as MeasurementUnit,
       unitPrice: item.unitPrice.toNumber(),
       hidePrice: item.hidePrice ?? false,
+      starRating: item.starRating ?? 0,
     };
   }
 

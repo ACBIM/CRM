@@ -37,6 +37,7 @@ export interface EstimateEntity {
   id: string;
   reference: string;
   title: string;
+  objectComment?: string;
   organizationId: string;
   status: EstimateStatus;
   currency: string;
@@ -57,6 +58,7 @@ export interface EstimateEntity {
 
 interface NormalizedLine {
   catalogItemId?: string;
+  superCategoryId?: string;
   label: string;
   description?: string;
   unit: MeasurementUnit;
@@ -91,6 +93,10 @@ const CLIENT_CARD_WIDTH_MM = 91;
 const DEVIS_CARD_WIDTH_MM = 75;
 const EMITTER_CARD_WIDTH_MM = 75;
 const SECTION_GAP_MM = 5;
+const SUBJECT_BLOCK_GAP_CM = 0.4;
+const SUBJECT_COMMENT_GAP_CM = 0.25;
+const FONT_SIZE_SUBJECT = 11;
+const FONT_SIZE_SUBJECT_COMMENT = 9.5;
 const TOTALS_BLOCK_TOP_MARGIN_MM = 15;
 const DEFAULT_FOLLOW_UP_DAYS = 15;
 const TEMPLATE_DIR = path.join(process.cwd(), 'assets', 'MEP_DEVIS');
@@ -174,6 +180,10 @@ interface PdfEstimateLayout {
   totalsLayout: PdfTotalsLayout;
   totalsPageIndex: number;
   totalsStartYcm: number;
+  pageContents: { x: number; y: number; width: number; height: number }[];
+  subjectLines: string[];
+  commentLines: string[];
+  subjectBlockHeightCm: number;
 }
 
 @Injectable()
@@ -218,7 +228,7 @@ export class EstimatesService {
     const buffer = await this.buildEstimatePdf(orderedEstimate);
     const safeReference = estimate.reference.replace(/[^a-zA-Z0-9-_]+/g, '-');
     return {
-      filename: `devis-${safeReference}.pdf`,
+      filename: `ACBIM_devis-${safeReference}.pdf`,
       buffer,
     };
   }
@@ -247,6 +257,7 @@ export class EstimatesService {
     const baseData = {
       organization: { connect: { id: payload.organizationId } },
       title: payload.title,
+      objectComment: payload.objectComment,
       currency: payload.currency ?? 'EUR',
       issueDate,
       discountPercent,
@@ -258,9 +269,10 @@ export class EstimatesService {
       subcontractAmount: payload.subcontractAmount ?? 0,
       validUntil,
       version: 1,
-        lines: {
+      lines: {
           create: lines.map((line, index) => ({
             catalogItemId: line.catalogItemId,
+            superCategoryId: line.superCategoryId,
             label: line.label,
             description: line.description,
             unit: line.unit as PrismaMeasurementUnit,
@@ -328,6 +340,9 @@ export class EstimatesService {
         : existing.discountPercent?.toNumber() ?? 0;
     if (payload.title) {
       baseUpdate.title = payload.title;
+    }
+    if (payload.objectComment !== undefined) {
+      baseUpdate.objectComment = payload.objectComment;
     }
     if (payload.validUntil) {
       baseUpdate.validUntil = new Date(payload.validUntil);
@@ -398,24 +413,25 @@ export class EstimatesService {
       if (payload.lines) {
         operations.push(
           this.prisma.estimateLine.deleteMany({ where: { estimateId: id } }),
-            this.prisma.estimateLine.createMany({
-              data: lines.map((line, index) => ({
-                estimateId: id,
-                catalogItemId: line.catalogItemId,
-                label: line.label,
-                description: line.description,
-                unit: line.unit as PrismaMeasurementUnit,
-                unitPrice: line.unitPrice,
-                quantity: line.quantity,
-                extraFee: line.extraFee,
-                total: line.total,
-                hidePrice: line.hidePrice,
-                styleBold: line.styleBold ?? true,
-                styleColor: line.styleColor ?? null,
-                internalNote: line.internalNote,
-                position: index + 1,
-              })),
-            }),
+          this.prisma.estimateLine.createMany({
+            data: lines.map((line, index) => ({
+              estimateId: id,
+              catalogItemId: line.catalogItemId,
+              superCategoryId: line.superCategoryId,
+              label: line.label,
+              description: line.description,
+              unit: line.unit as PrismaMeasurementUnit,
+              unitPrice: line.unitPrice,
+              quantity: line.quantity,
+              extraFee: line.extraFee,
+              total: line.total,
+              hidePrice: line.hidePrice,
+              styleBold: line.styleBold ?? true,
+              styleColor: line.styleColor ?? null,
+              internalNote: line.internalNote,
+              position: index + 1,
+            })),
+          }),
         );
       }
 
@@ -464,6 +480,10 @@ export class EstimatesService {
         let unitPrice = line.unitPrice;
         let description = line.description?.trim() || undefined;
         const internalNote = line.internalNote?.trim() || undefined;
+        const superCategoryId =
+          !line.catalogItemId && line.superCategoryId?.trim()
+            ? line.superCategoryId
+            : undefined;
         let extraFee = typeof line.extraFee === 'number' && Number.isFinite(line.extraFee)
           ? Math.max(0, line.extraFee)
           : 0;
@@ -495,6 +515,7 @@ export class EstimatesService {
         const total = hidePrice ? 0 : unitPrice * line.quantity + extraFee;
         return {
           catalogItemId: line.catalogItemId,
+          superCategoryId,
           label,
           description,
           unit,
@@ -514,6 +535,7 @@ export class EstimatesService {
   private mapStoredLines(lines: EstimateLine[]): NormalizedLine[] {
     return lines.map((line) => ({
       catalogItemId: line.catalogItemId ?? undefined,
+      superCategoryId: line.superCategoryId ?? undefined,
       label: line.label,
       description: line.description ?? undefined,
       unit: line.unit as MeasurementUnit,
@@ -594,6 +616,7 @@ export class EstimatesService {
       id: estimate.id,
       reference: estimate.reference,
       title: estimate.title,
+      objectComment: estimate.objectComment ?? undefined,
       organizationId: estimate.organizationId,
       status: estimate.status as EstimateStatus,
       currency: estimate.currency,
@@ -602,6 +625,7 @@ export class EstimatesService {
       lines: lines.map((line) => ({
         id: line.id,
         catalogItemId: line.catalogItemId ?? undefined,
+        superCategoryId: line.superCategoryId ?? undefined,
         label: line.label,
         description: line.description ?? undefined,
         unit: line.unit as MeasurementUnit,
@@ -702,16 +726,39 @@ export class EstimatesService {
     const articleWidthPt = cmToPt(PAGE1_CONTENT.width - TOTALS_COLUMN_WIDTH_CM);
     const tableHeaderHeightCm = lineHeightCm(FONT_SIZE_TABLE_HEADER) + TABLE_HEADER_PADDING_BOTTOM_CM;
     const currency = estimate.currency || 'EUR';
+    const subjectText = estimate.title?.trim() || 'Devis';
+    const subjectLabel = `Objet : ${subjectText}`;
+    const subjectLines = wrapText(subjectLabel, fontBold, FONT_SIZE_SUBJECT, cmToPt(PAGE1_CONTENT.width));
+    const commentSource = estimate.objectComment?.trim() ?? '';
+    const commentLabel = commentSource ? `Commentaire : ${commentSource}` : '';
+    const commentLines = commentLabel
+      ? wrapText(commentLabel, fontRegular, FONT_SIZE_SUBJECT_COMMENT, cmToPt(PAGE1_CONTENT.width))
+      : [];
+    let subjectBlockHeightCm = subjectLines.length * lineHeightCm(FONT_SIZE_SUBJECT);
+    if (commentLines.length) {
+      subjectBlockHeightCm += SUBJECT_COMMENT_GAP_CM;
+      subjectBlockHeightCm += commentLines.length * lineHeightCm(FONT_SIZE_SUBJECT_COMMENT);
+    }
+    subjectBlockHeightCm += SUBJECT_BLOCK_GAP_CM;
+
+    const page1Content = {
+      x: PAGE1_CONTENT.x,
+      y: PAGE1_CONTENT.y + subjectBlockHeightCm,
+      width: PAGE1_CONTENT.width,
+      height: PAGE1_CONTENT.height - subjectBlockHeightCm,
+    };
     const blocks = estimate.lines.map((line) =>
       this.buildArticleBlock(line, articleWidthPt, fontRegular, fontBold, currency),
     );
     const pages: PdfPageLayout[] = [];
+    const pageContents: { x: number; y: number; width: number; height: number }[] = [];
     let pageIndex = 0;
     let currentPage: PdfPageLayout = { lines: [], heightUsedCm: tableHeaderHeightCm };
     pages.push(currentPage);
+    pageContents.push(page1Content);
 
     for (const block of blocks) {
-      const content = pageIndex === 0 ? PAGE1_CONTENT : PAGE2_CONTENT;
+      const content = pageIndex === 0 ? page1Content : PAGE2_CONTENT;
       if (currentPage.lines.length === 0) {
         currentPage.heightUsedCm = tableHeaderHeightCm;
       }
@@ -720,6 +767,11 @@ export class EstimatesService {
         pageIndex += 1;
         currentPage = { lines: [], heightUsedCm: tableHeaderHeightCm };
         pages.push(currentPage);
+        if (pageIndex === 0) {
+          pageContents.push(page1Content);
+        } else {
+          pageContents.push(PAGE2_CONTENT);
+        }
       }
       currentPage.lines.push(block);
       currentPage.heightUsedCm += block.heightCm;
@@ -731,18 +783,28 @@ export class EstimatesService {
     if (pages[totalsPageIndex].lines.length === 0) {
       pages[totalsPageIndex].heightUsedCm = 0;
     }
-    const totalsContent = totalsPageIndex === 0 ? PAGE1_CONTENT : PAGE2_CONTENT;
+    const totalsContent = totalsPageIndex === 0 ? page1Content : PAGE2_CONTENT;
     const remainingHeightCm = totalsContent.height - pages[totalsPageIndex].heightUsedCm;
     if (totalsLayout.heightCm > remainingHeightCm) {
       pages.push({ lines: [], heightUsedCm: 0 });
       totalsPageIndex = pages.length - 1;
-      const nextContent = totalsPageIndex === 0 ? PAGE1_CONTENT : PAGE2_CONTENT;
+      const nextContent = totalsPageIndex === 0 ? page1Content : PAGE2_CONTENT;
       totalsStartYcm = nextContent.y;
+      pageContents.push(totalsPageIndex === 0 ? page1Content : PAGE2_CONTENT);
     } else {
       totalsStartYcm = totalsContent.y + pages[totalsPageIndex].heightUsedCm;
     }
 
-    return { pages, totalsLayout, totalsPageIndex, totalsStartYcm };
+    return {
+      pages,
+      totalsLayout,
+      totalsPageIndex,
+      totalsStartYcm,
+      pageContents,
+      subjectLines,
+      commentLines,
+      subjectBlockHeightCm,
+    };
   }
 
   private buildArticleBlock(
@@ -855,7 +917,19 @@ export class EstimatesService {
       this.drawHeaderCards(page, estimate, fontRegular, fontBold, colors);
     }
 
-    const content = pageIndex === 0 ? PAGE1_CONTENT : PAGE2_CONTENT;
+    const content = layout.pageContents[pageIndex] ?? (pageIndex === 0 ? PAGE1_CONTENT : PAGE2_CONTENT);
+    if (pageIndex === 0) {
+      this.drawSubjectBlock(
+        page,
+        layout.subjectLines,
+        layout.commentLines,
+        content.x,
+        content.y - layout.subjectBlockHeightCm,
+        fontRegular,
+        fontBold,
+        colors,
+      );
+    }
     const pageLayout = layout.pages[pageIndex];
     if (pageLayout.lines.length > 0) {
       this.drawArticleTable(page, content, pageLayout, fontRegular, fontBold, colors);
@@ -875,6 +949,30 @@ export class EstimatesService {
     }
 
     this.drawFooterText(page, estimate.reference, pageIndex, totalPages, fontRegular, colors);
+  }
+
+  private drawSubjectBlock(
+    page: PDFPage,
+    subjectLines: string[],
+    commentLines: string[],
+    startXcm: number,
+    startYcm: number,
+    fontRegular: PDFFont,
+    fontBold: PDFFont,
+    colors: Record<string, ReturnType<typeof rgb>>,
+  ): void {
+    let cursorYcm = startYcm;
+    for (const line of subjectLines) {
+      drawTextTop(page, line, startXcm, cursorYcm, fontBold, FONT_SIZE_SUBJECT, colors.text);
+      cursorYcm += lineHeightCm(FONT_SIZE_SUBJECT);
+    }
+    if (commentLines.length) {
+      cursorYcm += SUBJECT_COMMENT_GAP_CM;
+      for (const line of commentLines) {
+        drawTextTop(page, line, startXcm, cursorYcm, fontRegular, FONT_SIZE_SUBJECT_COMMENT, colors.text);
+        cursorYcm += lineHeightCm(FONT_SIZE_SUBJECT_COMMENT);
+      }
+    }
   }
 
   private drawHeaderCards(
